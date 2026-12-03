@@ -84,7 +84,9 @@ changelog:
       regexp: '^.*?test(\(.+\))??!?:.+$'
       order: 5
     - title: Dependencies
-      regexp: '(^.*?(build|chore)\(deps\)!?:.+$|^.*?[Bb]ump .+$)'
+      # deps-scoped commits and Dependabot's "Bump x from a to b"; a bare "bump"
+      # elsewhere in a message (a release or CI change) is not a dependency.
+      regexp: '(^.*?(build|chore)\(deps\)!?:.+$|^[Bb]ump \S+ from \S+ to \S+)'
       order: 6
     - title: Build & CI
       regexp: '^.*?(build|ci)(\(.+\))??!?:.+$'
