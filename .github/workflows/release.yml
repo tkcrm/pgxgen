@@ -1,8 +1,18 @@
 name: Release
 
+# Two ways to release, same steps after the tag is known:
+# - push a v* tag;
+# - Actions → Release → Run workflow on master with the version: the run tags
+#   the head of master itself, after the tests pass.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. v0.5.13. The tag is created on the head of master."
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -14,22 +24,69 @@ concurrency:
 
 env:
   # GoReleaser together with the C cross toolchains that the cgo build needs.
-  # The tag carries the Go version: keep it at or above the `go` line in go.mod.
+  # Dependabot does not track this tag; take the newest from
+  # https://github.com/goreleaser/goreleaser-cross/pkgs/container/goreleaser-cross
+  # The Go inside it may be older than the toolchain line in go.mod: Go then
+  # downloads that toolchain itself, so the binaries use the go.mod version.
   GORELEASER_CROSS_IMAGE: ghcr.io/goreleaser/goreleaser-cross:v1.27.3-4
 
 jobs:
   release:
     name: Test, build and publish
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       # fetch-depth: 0 so GoReleaser can build the changelog from the full history.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      # A tag push names the tag. A manual run creates it here, locally for now:
+      # it is pushed only after the tests pass, so a failed run leaves no tag.
+      - name: Resolve the tag
+        id: tag
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="$INPUT_VERSION"
+            if [[ "$GITHUB_REF" != refs/heads/master ]]; then
+              echo "::error::Run the release from master, not $GITHUB_REF." >&2
+              exit 1
+            fi
+            if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Version must look like v1.2.3 or v1.2.3-rc.1, got \"$tag\"." >&2
+              exit 1
+            fi
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              # A re-run of this same run: the tag was pushed before a later
+              # step failed, and points at the commit this run checked out.
+              if [[ "$(git rev-parse "$tag^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+                echo "::error::Tag $tag already exists on another commit." >&2
+                exit 1
+              fi
+              echo "Tag $tag already points at $(git rev-parse --short HEAD); reusing it."
+            else
+              latest="$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n1)"
+              if [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$tag" | sort -V | tail -n1)" != "$tag" ]]; then
+                echo "::error::$tag is not newer than the latest release $latest." >&2
+                exit 1
+              fi
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag -a "$tag" -m "$tag"
+              echo "Tagged $(git rev-parse --short HEAD) as $tag"
+            fi
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "CURRENT_TAG=$tag" >> "$GITHUB_ENV"
 
       # GoReleaser normally looks for the nearest reachable tag. If published
       # history was rewritten, that can silently skip several versions and put
@@ -37,8 +94,6 @@ jobs:
       # version explicitly and require it to be an ancestor instead.
       - name: Verify release history
         shell: bash
-        env:
-          CURRENT_TAG: ${{ github.ref_name }}
         run: |
           if ! previous_tag="$(
             git tag --list 'v[0-9]*' --sort=-version:refname |
@@ -66,6 +121,12 @@ jobs:
       - name: Test
         run: go test ./...
 
+      # Pushed with GITHUB_TOKEN, which starts no workflows, so this does not
+      # begin a second release run for the same tag.
+      - name: Push the tag
+        if: github.event_name == 'workflow_dispatch'
+        run: git push origin "refs/tags/$CURRENT_TAG"
+
       # The container runs as root on a checkout owned by the runner user, so
       # git would refuse it as "dubious ownership" without the safe.directory
       # override passed through GIT_CONFIG_*.
@@ -75,6 +136,7 @@ jobs:
         run: |
           docker run --rm \
             -e GITHUB_TOKEN \
+            -e GORELEASER_CURRENT_TAG="$CURRENT_TAG" \
             -e GORELEASER_PREVIOUS_TAG \
             -e GIT_CONFIG_COUNT=1 \
             -e GIT_CONFIG_KEY_0=safe.directory \
@@ -95,7 +157,7 @@ jobs:
     # publishes them without further steps.
     env:
       TAP_REPO: tkcrm/homebrew-tap
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.release.outputs.tag }}
       GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
     steps:
       - name: Require the tap token
@@ -137,7 +199,7 @@ jobs:
           git push --force origin "$branch"
 
           if [[ -z "$(gh pr list --repo "$TAP_REPO" --head "$branch" --state open --json number --jq '.[].number')" ]]; then
-            gh pr create --repo "$TAP_REPO" --base main --head "$branch" \
+            gh pr create --repo "$TAP_REPO" --base master --head "$branch" \
               --title "pgxgen ${version}" \
               --body "Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
           fi

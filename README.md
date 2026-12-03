@@ -366,7 +366,9 @@ version: "2"
 
 ## Releasing
 
-Push a `v*` tag from `master`:
+Either run **Actions → Release → Run workflow** on `master` with the version
+(for example `v0.5.13`): the run tags the head of `master` itself once the
+tests pass. Or push a `v*` tag:
 
 ```bash
 git tag v0.5.13 && git push origin v0.5.13
