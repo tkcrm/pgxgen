@@ -6,7 +6,6 @@ import (
 	"go/format"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/gobeam/stringy"
 	"github.com/tkcrm/pgxgen/internal/config"
@@ -153,30 +152,13 @@ func generateConstants(
 }
 
 func getTableColumns(cat *catalog.Catalog, tableName string) []string {
-	schemaName, bareName := splitSchemaTable(tableName)
-
-	for _, s := range cat.Schemas {
-		if schemaName != "" && s.Name != schemaName {
-			continue
-		}
-		for _, t := range s.Tables {
-			if t.Name == bareName {
-				cols := make([]string, len(t.Columns))
-				for i, c := range t.Columns {
-					cols[i] = c.Name
-				}
-				return cols
-			}
-		}
+	table := cat.FindTable(tableName)
+	if table == nil {
+		return nil
 	}
-	return nil
-}
-
-// splitSchemaTable splits "schema.table" into ("schema", "table").
-// For a bare "table" name it returns ("", "table").
-func splitSchemaTable(name string) (string, string) {
-	if idx := strings.LastIndex(name, "."); idx != -1 {
-		return name[:idx], name[idx+1:]
+	columns := make([]string, len(table.Columns))
+	for i, col := range table.Columns {
+		columns[i] = col.Name
 	}
-	return "", name
+	return columns
 }

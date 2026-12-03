@@ -1,5 +1,7 @@
 package catalog
 
+import "strings"
+
 // Catalog represents the parsed database schema.
 type Catalog struct {
 	DefaultSchema string
@@ -95,4 +97,27 @@ type Enum struct {
 	Name   string
 	Schema string
 	Values []string
+}
+
+// FindTable looks up a table by a pgxgen.yaml table key.
+// The name can be bare ("users") or schema-qualified ("iam.users").
+// A schema-qualified name matches only that schema; a bare name
+// matches the first table with that name in any schema.
+func (c *Catalog) FindTable(name string) *Table {
+	schemaName, tableName := "", name
+	if idx := strings.LastIndex(name, "."); idx != -1 {
+		schemaName, tableName = name[:idx], name[idx+1:]
+	}
+
+	for _, s := range c.Schemas {
+		if schemaName != "" && s.Name != schemaName {
+			continue
+		}
+		for _, t := range s.Tables {
+			if t.Name == tableName {
+				return t
+			}
+		}
+	}
+	return nil
 }

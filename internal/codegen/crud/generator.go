@@ -406,30 +406,13 @@ func cloneWhere(w map[string]config.WhereParamConfig) map[string]config.WherePar
 // When schema-qualified, it matches only the specific schema; when bare,
 // it searches all schemas (backward-compatible behavior).
 func GetTableColumns(cat *catalog.Catalog, tableName string) []string {
-	schemaName, bareName := splitSchemaTable(tableName)
-
-	for _, schema := range cat.Schemas {
-		if schemaName != "" && schema.Name != schemaName {
-			continue
-		}
-		for _, table := range schema.Tables {
-			if table.Name == bareName {
-				columns := make([]string, len(table.Columns))
-				for i, col := range table.Columns {
-					columns[i] = col.Name
-				}
-				return columns
-			}
-		}
+	table := cat.FindTable(tableName)
+	if table == nil {
+		return nil
 	}
-	return nil
-}
-
-// splitSchemaTable splits "schema.table" into ("schema", "table").
-// For a bare "table" name it returns ("", "table").
-func splitSchemaTable(name string) (string, string) {
-	if idx := strings.LastIndex(name, "."); idx != -1 {
-		return name[:idx], name[idx+1:]
+	columns := make([]string, len(table.Columns))
+	for i, col := range table.Columns {
+		columns[i] = col.Name
 	}
-	return "", name
+	return columns
 }

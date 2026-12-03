@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/go-playground/validator/v10"
@@ -17,6 +18,7 @@ import (
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/formatters"
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/lexer"
 	"github.com/tkcrm/pgxgen/internal/sqlparser"
+	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 	"github.com/tkcrm/pgxgen/internal/updater"
 	"github.com/tkcrm/pgxgen/internal/watcher"
 	"github.com/tkcrm/pgxgen/pkg/logger"
@@ -286,33 +288,19 @@ func newValidateCmd(l logger.Logger) *cli.Command {
 
 				// Validate tables exist in schema
 				for tableName, tableConfig := range schema.Tables {
-					found := false
-					for _, s := range cat.Schemas {
-						for _, t := range s.Tables {
-							if t.Name == tableName {
-								found = true
-								// Validate primary_column exists
-								if tableConfig.PrimaryColumn != "" {
-									colFound := false
-									for _, c := range t.Columns {
-										if c.Name == tableConfig.PrimaryColumn {
-											colFound = true
-											break
-										}
-									}
-									if !colFound {
-										return fmt.Errorf("schema %q: table %q: primary_column %q not found", schema.Name, tableName, tableConfig.PrimaryColumn)
-									}
-								}
-								break
-							}
-						}
-						if found {
-							break
-						}
-					}
-					if !found {
+					t := cat.FindTable(tableName)
+					if t == nil {
 						return fmt.Errorf("schema %q: table %q not found in SQL schema", schema.Name, tableName)
+					}
+
+					// Validate primary_column exists
+					if tableConfig.PrimaryColumn != "" {
+						colFound := slices.ContainsFunc(t.Columns, func(c *catalog.Column) bool {
+							return c.Name == tableConfig.PrimaryColumn
+						})
+						if !colFound {
+							return fmt.Errorf("schema %q: table %q: primary_column %q not found", schema.Name, tableName, tableConfig.PrimaryColumn)
+						}
 					}
 				}
 
