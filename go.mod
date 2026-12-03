@@ -2,6 +2,8 @@ module github.com/tkcrm/pgxgen
 
 go 1.27.3
 
+toolchain go1.27.4
+
 require (
 	github.com/antlr4-go/antlr/v4 v4.13.1
 	github.com/davecgh/go-spew v1.1.1
@@ -10,7 +12,7 @@ require (
 	github.com/gobeam/stringy v0.0.7
 	github.com/jinzhu/inflection v1.0.0
 	github.com/pganalyze/pg_query_go/v6 v6.2.5
-	github.com/pingcap/tidb/pkg/parser v0.0.0-20261203153529-40314ab235eb
+	github.com/pingcap/tidb/pkg/parser v0.0.0-20261203165031-1d80de0139b3
 	github.com/sqlc-dev/sqlc v1.31.2-0.20260609165605-ecec179f076f
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli/v3 v3.14.0
