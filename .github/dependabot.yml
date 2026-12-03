@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Keeps the actions in .github/workflows on their latest releases. The
+  # goreleaser-cross image tag in release.yml is not covered: update it by hand.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"

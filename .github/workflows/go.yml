@@ -10,11 +10,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      # From go.mod, so a toolchain bump there cannot leave CI on an older Go.
+      # From go.mod (its toolchain line), so CI follows the Go version the module
+      # asks for instead of a pinned one that falls behind.
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
