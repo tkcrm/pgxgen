@@ -1,88 +1,143 @@
 name: Release
 
 on:
-  release:
-    types: [created]
+  push:
+    tags: ["v*"]
 
 permissions:
   contents: write
 
+# Two releases at once would race on the GitHub release and on the tap bump.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # GoReleaser together with the C cross toolchains that the cgo build needs.
+  # The tag carries the Go version: keep it at or above the `go` line in go.mod.
+  GORELEASER_CROSS_IMAGE: ghcr.io/goreleaser/goreleaser-cross:v1.27.3-4
+
 jobs:
-  build:
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-latest
-            goos: linux
-            goarch: amd64
-          - os: ubuntu-latest
-            goos: linux
-            goarch: arm64
-            cc: aarch64-linux-gnu-gcc
-          - os: macos-latest
-            goos: darwin
-            goarch: amd64
-          - os: macos-latest
-            goos: darwin
-            goarch: arm64
-          - os: windows-latest
-            goos: windows
-            goarch: amd64
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.1"
-          cache: true
-
-      - name: Install cross-compiler (Linux ARM64)
-        if: matrix.goos == 'linux' && matrix.goarch == 'arm64'
-        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-
-      - name: Build binary
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "1"
-          CC: ${{ matrix.cc || '' }}
-        run: |
-          TAG="${{ github.event.release.tag_name }}"
-          COMMIT="${GITHUB_SHA::8}"
-          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          BINARY_NAME="pgxgen"
-          if [ "${{ matrix.goos }}" = "windows" ]; then
-            BINARY_NAME="pgxgen.exe"
-          fi
-          DIR_NAME="pgxgen_${TAG}_${{ matrix.goos }}_${{ matrix.goarch }}"
-          mkdir -p "dist/${DIR_NAME}"
-          go build -trimpath \
-            -ldflags "-s -w -X main.version=${TAG} -X main.commit=${COMMIT} -X main.buildDate=${DATE}" \
-            -o "dist/${DIR_NAME}/${BINARY_NAME}" \
-            ./cmd/pgxgen
-          cd dist && tar -czf "${DIR_NAME}.tar.gz" "${DIR_NAME}"
-        shell: bash
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: pgxgen_${{ github.event.release.tag_name }}_${{ matrix.goos }}_${{ matrix.goarch }}
-          path: dist/*.tar.gz
-
-  upload:
-    needs: build
+  release:
+    name: Test, build and publish
     runs-on: ubuntu-latest
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v8
+      # fetch-depth: 0 so GoReleaser can build the changelog from the full history.
+      - uses: actions/checkout@v6
         with:
-          path: dist
-          merge-multiple: true
+          fetch-depth: 0
 
-      - name: Upload assets to release
-        run: gh release upload "${{ github.event.release.tag_name }}" ./dist/*.tar.gz
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # GoReleaser normally looks for the nearest reachable tag. If published
+      # history was rewritten, that can silently skip several versions and put
+      # every commit since an old tag into the changelog. Select the previous
+      # version explicitly and require it to be an ancestor instead.
+      - name: Verify release history
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+          CURRENT_TAG: ${{ github.ref_name }}
+        run: |
+          if ! previous_tag="$(
+            git tag --list 'v[0-9]*' --sort=-version:refname |
+              awk -v current="$CURRENT_TAG" '
+                found { print; exit }
+                $0 == current { found = 1 }
+                END { if (!found) exit 1 }
+              '
+          )"; then
+            echo "Current tag $CURRENT_TAG was not fetched" >&2
+            exit 1
+          fi
+
+          if [[ -n "$previous_tag" ]]; then
+            if ! git merge-base --is-ancestor "$previous_tag^{commit}" "$CURRENT_TAG^{commit}"; then
+              echo "Previous release $previous_tag is not an ancestor of $CURRENT_TAG." >&2
+              echo "The branch was rewritten after $previous_tag; refusing to publish an incorrect changelog." >&2
+              exit 1
+            fi
+            echo "GORELEASER_PREVIOUS_TAG=$previous_tag" >> "$GITHUB_ENV"
+          fi
+
+      # Before publishing, not after: a tag that fails its tests must not reach
+      # the release page or the tap.
+      - name: Test
+        run: go test ./...
+
+      # The container runs as root on a checkout owned by the runner user, so
+      # git would refuse it as "dubious ownership" without the safe.directory
+      # override passed through GIT_CONFIG_*.
+      - name: Run GoReleaser
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker run --rm \
+            -e GITHUB_TOKEN \
+            -e GORELEASER_PREVIOUS_TAG \
+            -e GIT_CONFIG_COUNT=1 \
+            -e GIT_CONFIG_KEY_0=safe.directory \
+            -e GIT_CONFIG_VALUE_0='*' \
+            -v "$GITHUB_WORKSPACE:/src" \
+            -w /src \
+            "$GORELEASER_CROSS_IMAGE" \
+            release --clean
+
+  homebrew:
+    name: Open the version bump in the Homebrew tap
+    needs: release
+    runs-on: ubuntu-latest
+    # The tap is another repository, and a pull request opened with the built-in
+    # GITHUB_TOKEN would not start the tap's workflows, so no bottles would be
+    # built. HOMEBREW_TAP_TOKEN may write contents and pull requests of
+    # tkcrm/homebrew-tap. From there test-bot builds the bottles and pr-pull
+    # publishes them without further steps.
+    env:
+      TAP_REPO: tkcrm/homebrew-tap
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Require the tap token
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Secret HOMEBREW_TAP_TOKEN is not set; the tap was not updated." >&2
+            exit 1
+          fi
+
+      - name: Open the pull request
+        run: |
+          version="${TAG#v}"
+          branch="bump/pgxgen-$version"
+          url="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
+          sha256="$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)"
+
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${TAP_REPO}.git" tap
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+
+          # Only the source url and sha256 change; test-bot builds new bottles
+          # and pr-pull rewrites the bottle block.
+          sed -i -E \
+            -e "s|^  url \".*\"$|  url \"${url}\"|" \
+            -e "s|^  sha256 \"[0-9a-f]{64}\"$|  sha256 \"${sha256}\"|" \
+            Formula/pgxgen.rb
+          grep -qF "url \"${url}\"" Formula/pgxgen.rb
+          grep -qF "sha256 \"${sha256}\"" Formula/pgxgen.rb
+
+          if git diff --quiet; then
+            echo "Formula/pgxgen.rb already points at ${TAG}; nothing to bump."
+            exit 0
+          fi
+
+          git commit -am "pgxgen ${version}"
+          # --force: a rerun of the same tag replaces its own earlier branch.
+          git push --force origin "$branch"
+
+          if [[ -z "$(gh pr list --repo "$TAP_REPO" --head "$branch" --state open --json number --jq '.[].number')" ]]; then
+            gh pr create --repo "$TAP_REPO" --base main --head "$branch" \
+              --title "pgxgen ${version}" \
+              --body "Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          fi

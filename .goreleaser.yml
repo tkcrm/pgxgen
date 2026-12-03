@@ -1,0 +1,110 @@
+version: 2
+
+project_name: pgxgen
+
+# pg_query_go wraps the C libpg_query, so every target is built with cgo. The
+# release runs inside ghcr.io/goreleaser/goreleaser-cross (see
+# .github/workflows/release.yml), which carries a C cross toolchain for each
+# target below; CC names the one to use.
+#
+# MACOSX_DEPLOYMENT_TARGET: osxcross otherwise records macOS 10.13 as the
+# minimum, and its linker then leaves __DATA_CONST without SG_READ_ONLY, which
+# current dyld refuses to load ("__DATA_CONST segment missing SG_READ_ONLY
+# flag", abort on start). 12.0 is also the oldest macOS that Go supports. The first build holds the shared
+# settings (&build) that the others merge in.
+builds:
+  - &build
+    id: linux-amd64
+    main: ./cmd/pgxgen
+    binary: pgxgen
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Tag }}
+    goos: [linux]
+    goarch: [amd64]
+    env: [CGO_ENABLED=1, CC=x86_64-linux-gnu-gcc]
+  - <<: *build
+    id: linux-arm64
+    goos: [linux]
+    goarch: [arm64]
+    env: [CGO_ENABLED=1, CC=aarch64-linux-gnu-gcc]
+  - <<: *build
+    id: darwin-amd64
+    goos: [darwin]
+    goarch: [amd64]
+    env: [CGO_ENABLED=1, CC=o64-clang, MACOSX_DEPLOYMENT_TARGET=12.0]
+  - <<: *build
+    id: darwin-arm64
+    goos: [darwin]
+    goarch: [arm64]
+    env: [CGO_ENABLED=1, CC=oa64-clang, MACOSX_DEPLOYMENT_TARGET=12.0]
+  - <<: *build
+    id: windows-amd64
+    goos: [windows]
+    goarch: [amd64]
+    env: [CGO_ENABLED=1, CC=x86_64-w64-mingw32-gcc]
+
+archives:
+  # `pgxgen update` (internal/ver) and scripts/install.sh look for exactly
+  # pgxgen_<tag>_<os>_<arch>.tar.gz holding a directory of the same name with
+  # the binary inside. Changing the name or the layout breaks both for every
+  # installed copy, so it stays as the releases before GoReleaser shipped it —
+  # tar.gz on windows too.
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Tag }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  use: git
+  sort: asc
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\(.+\))??!?:.+$'
+      order: 0
+    - title: Bug fixes
+      regexp: '^.*?fix(\(.+\))??!?:.+$'
+      order: 1
+    - title: Performance
+      regexp: '^.*?perf(\(.+\))??!?:.+$'
+      order: 2
+    - title: Refactoring
+      regexp: '^.*?refactor(\(.+\))??!?:.+$'
+      order: 3
+    - title: Documentation
+      regexp: '^.*?docs(\(.+\))??!?:.+$'
+      order: 4
+    - title: Tests
+      regexp: '^.*?test(\(.+\))??!?:.+$'
+      order: 5
+    - title: Dependencies
+      regexp: '(^.*?(build|chore)\(deps\)!?:.+$|^.*?[Bb]ump .+$)'
+      order: 6
+    - title: Build & CI
+      regexp: '^.*?(build|ci)(\(.+\))??!?:.+$'
+      order: 7
+    # Catch-all: a new commit convention must not silently hide release notes.
+    - title: Other changes
+      order: 999
+
+release:
+  # A rerun should repair generated notes instead of preserving or duplicating
+  # an incomplete release body.
+  mode: replace
+  footer: |
+
+    **Full changelog**: https://github.com/tkcrm/pgxgen/compare/{{ .PreviousTag }}...{{ .Tag }}
+
+    Homebrew: `brew install tkcrm/tap/pgxgen` — the tap picks this release up
+    within a few minutes, once its bottles are built.
+
+# No `brews` / `homebrew_casks` here: GoReleaser would publish a formula or cask
+# that downloads these pre-built archives. The tap (github.com/tkcrm/homebrew-tap)
+# instead keeps a source formula and builds bottles with brew test-bot; the
+# release workflow opens the version bump there.
