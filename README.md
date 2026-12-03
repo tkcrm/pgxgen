@@ -31,9 +31,20 @@ skills repo add tkcrm/pgxgen -all
 
 ## Install
 
+Homebrew (macOS and Linux, pre-built bottles for macOS on Apple Silicon and Linux x86_64):
+
+```bash
+brew trust --tap tkcrm/tap
+brew install tkcrm/tap/pgxgen
+```
+
+Go (pg_query is a C library, so this needs cgo and a C compiler):
+
 ```bash
 go install github.com/tkcrm/pgxgen/cmd/pgxgen@latest
 ```
+
+Pre-built binaries for Linux, macOS and Windows are attached to every [release](https://github.com/tkcrm/pgxgen/releases).
 
 Or from source:
 
@@ -305,7 +316,7 @@ This ensures no collisions when the same table name exists in different schemas.
 | `pgxgen init`               | Create config interactively                            |
 | `pgxgen example`            | Print example config with all features                 |
 | `pgxgen migrate`            | Migrate v1 config to v2                                |
-| `pgxgen update`             | Self-update to latest version                          |
+| `pgxgen update`             | Self-update to latest release (`brew upgrade pgxgen` for Homebrew installs) |
 
 ## Schema dump
 
@@ -352,6 +363,29 @@ IDE autocompletion is available via [schemas/pgxgen-schema.json](schemas/pgxgen-
 # yaml-language-server: $schema=https://raw.githubusercontent.com/tkcrm/pgxgen/master/schemas/pgxgen-schema.json
 version: "2"
 ```
+
+## Releasing
+
+Push a `v*` tag from `master`:
+
+```bash
+git tag v0.5.13 && git push origin v0.5.13
+```
+
+The [Release](.github/workflows/release.yml) workflow tests the tag, builds the
+binaries with GoReleaser in `goreleaser-cross` (the build needs cgo for every
+target), publishes the GitHub release with a grouped changelog, and opens the
+version bump in [tkcrm/homebrew-tap](https://github.com/tkcrm/homebrew-tap).
+There `brew test-bot` builds the bottles and `brew pr-pull` publishes them
+without further steps.
+
+The tap bump needs the `HOMEBREW_TAP_TOKEN` secret: a token that can write
+contents and pull requests of `tkcrm/homebrew-tap`. The built-in
+`GITHUB_TOKEN` cannot be used, because pull requests it opens do not start
+the tap's workflows.
+
+The version in the binary comes from the tag through `-ldflags`, so there is
+nothing to bump in the code before tagging.
 
 ## License
 

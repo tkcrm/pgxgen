@@ -3,6 +3,9 @@
 ## Installation
 
 ```bash
+brew trust --tap tkcrm/tap
+brew install tkcrm/tap/pgxgen
+# or, with cgo and a C compiler:
 go install github.com/tkcrm/pgxgen/cmd/pgxgen@latest
 ```
 
