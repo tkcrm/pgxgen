@@ -26,6 +26,33 @@ generator's own diff.
 4. Wait for CI to pass before merging. A merge and a release are separate
    actions. Follow the user's instructions about which actions to take.
 
+## Parallel work and review
+
+- Assign one issue, one linked branch and one worktree to each change.
+  Keep the main checkout on `master`. For example, from that checkout run
+  `gh issue develop 123 --base master --name fix/123-filter-writes --checkout --worktree ../pgxgen-123`
+  and verify the link with `gh issue develop 123 --list`. For an existing
+  linked branch, fetch it and use `git worktree add` instead.
+- Agree on file ownership and dependencies before starting. Run commands
+  and generators in the assigned worktree. Serialize overlapping edits,
+  including shared guides and their generated copies. Never copy another
+  worktree's generated output or change a neighbor's checkout.
+- The author reproduces the bug, adds tests, implements the change and
+  reviews the final diff, including new files. Report the tests run and any
+  gaps. A different reviewer checks the issue criteria and regressions
+  read-only. Send confirmed defects back to the author and review fixes
+  until no actionable findings remain.
+- The lead reviews the final changes and verifies the checks below before
+  publishing. Open one PR per issue. Merge one PR at a time after checking
+  the reviewed head and compatibility with current `master`. If integration
+  changes the patch, repeat review and checks on the updated head.
+- After merging, verify CI for the exact push commit on `master` and confirm
+  issue closure. Fast-forward the main checkout, verify that the issue
+  worktree is clean and that its head matches the merged PR, then remove it
+  with `git worktree remove`. Delete only the integrated local branch.
+  Check remote auto-deletion and preserve any branch with later commits.
+  Do not tag or publish a release as part of this workflow.
+
 ## Start with the task
 
 Start with [README.md](README.md) and the relevant guide in [docs/](docs/). The bundled
