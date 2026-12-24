@@ -1,22 +1,28 @@
 package config
 
 import (
+	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/go-playground/validator/v10"
 	"gopkg.in/yaml.v3"
 )
 
 // --- v1 types (only used for migration, not exported) ---
 
+// Pointer elements preserve null entries so migration can reject incomplete lists.
 type v1Pgxgen struct {
-	Version  string       `yaml:"version"`
-	Sqlc     []v1SqlcItem `yaml:"sqlc"`
+	Version  yaml.Node     `yaml:"version"`
+	Schemas  yaml.Node     `yaml:"schemas"`
+	Sqlc     []*v1SqlcItem `yaml:"sqlc"`
 	Generate struct {
-		Models []v1GenerateModelsConfig `yaml:"models"`
+		Models []*v1GenerateModelsConfig `yaml:"models"`
 	} `yaml:"generate"`
 }
 
@@ -147,9 +153,45 @@ func MigrateV1ToV2(pgxgenPath, sqlcPath string) ([]byte, error) {
 		return nil, fmt.Errorf("read pgxgen config: %w", err)
 	}
 
+	return ConvertV1ToV2(pgxgenData, sqlcPath)
+}
+
+// ConvertV1ToV2 converts the same bytes that will be saved as the v1 backup.
+func ConvertV1ToV2(pgxgenData []byte, sqlcPath string) ([]byte, error) {
 	var v1 v1Pgxgen
-	if err := yaml.Unmarshal(pgxgenData, &v1); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(pgxgenData))
+	if err := decoder.Decode(&v1); err != nil {
 		return nil, fmt.Errorf("parse v1 pgxgen config: %w", err)
+	}
+	if !v1.Version.IsZero() {
+		var version string
+		if err := v1.Version.Decode(&version); err != nil {
+			return nil, fmt.Errorf("parse config version: %w", err)
+		}
+		if version != "1" {
+			return nil, fmt.Errorf("cannot migrate config version %q: expected version 1", version)
+		}
+	}
+	if !v1.Schemas.IsZero() {
+		return nil, errors.New("cannot migrate a config with a v2 schemas section")
+	}
+	if err := decoder.Decode(&yaml.Node{}); !errors.Is(err, io.EOF) {
+		return nil, errors.New("expected a single v1 YAML document")
+	}
+	// Older configs omitted version. Require a recognizable, nonempty source
+	// in both cases, including a path for each schema being converted.
+	if len(v1.Sqlc) == 0 && len(v1.Generate.Models) == 0 {
+		return nil, errors.New("expected at least one v1 sqlc or generate.models entry")
+	}
+	for i, item := range v1.Sqlc {
+		if item == nil || strings.TrimSpace(item.SchemaDir) == "" {
+			return nil, fmt.Errorf("sqlc[%d].schema_dir is required", i)
+		}
+	}
+	for i, item := range v1.Generate.Models {
+		if item == nil || strings.TrimSpace(item.SchemaDir) == "" {
+			return nil, fmt.Errorf("generate.models[%d].schema_dir is required", i)
+		}
 	}
 
 	var sqlcCfg *v1SqlcConfig
@@ -165,7 +207,7 @@ func MigrateV1ToV2(pgxgenPath, sqlcPath string) ([]byte, error) {
 	v2 := &V2Config{Version: "2"}
 
 	for _, item := range v1.Sqlc {
-		v2.Schemas = append(v2.Schemas, migrateSchemaFromV1(item, sqlcCfg))
+		v2.Schemas = append(v2.Schemas, migrateSchemaFromV1(*item, sqlcCfg))
 	}
 
 	for _, m := range v1.Generate.Models {
@@ -186,6 +228,9 @@ func MigrateV1ToV2(pgxgenPath, sqlcPath string) ([]byte, error) {
 		})
 	}
 
+	if err := validator.New().Struct(v2); err != nil {
+		return nil, fmt.Errorf("invalid converted v2 config: %w", err)
+	}
 	out, err := yaml.Marshal(v2)
 	if err != nil {
 		return nil, fmt.Errorf("marshal v2 config: %w", err)
