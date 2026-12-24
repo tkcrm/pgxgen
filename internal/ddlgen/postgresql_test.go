@@ -314,3 +314,16 @@ func TestPostgresGenerateWithView(t *testing.T) {
 		t.Error("missing view comment")
 	}
 }
+
+func TestPostgresViewColumnList(t *testing.T) {
+	cat := &catalog.Catalog{DefaultSchema: "public", Schemas: []*catalog.Schema{{Name: "public", Views: []*catalog.View{{
+		Name: "items", Schema: "public", ExplicitColumns: []string{"one", `two"2`}, Query: "SELECT 1, 2",
+	}}}}}
+	ddl, err := (&postgresGenerator{}).Generate(cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ddl, `CREATE VIEW "items" ("one", "two""2") AS`) {
+		t.Errorf("missing view column list in %s", ddl)
+	}
+}

@@ -225,7 +225,11 @@ func (g *postgresGenerator) writeComments(buf *strings.Builder, table *catalog.T
 }
 
 func (g *postgresGenerator) writeView(buf *strings.Builder, view *catalog.View) {
-	fmt.Fprintf(buf, "CREATE VIEW %s AS\n%s;\n\n", pgQuoteIdent(view.Name), view.Query)
+	fmt.Fprintf(buf, "CREATE VIEW %s", pgQuoteIdent(view.Name))
+	if len(view.ExplicitColumns) > 0 {
+		fmt.Fprintf(buf, " (%s)", joinQuoted(view.ExplicitColumns))
+	}
+	fmt.Fprintf(buf, " AS\n%s;\n\n", view.Query)
 	if view.Comment != "" {
 		fmt.Fprintf(buf, "COMMENT ON VIEW %s IS '%s';\n\n",
 			pgQuoteIdent(view.Name), strings.ReplaceAll(view.Comment, "'", "''"))
