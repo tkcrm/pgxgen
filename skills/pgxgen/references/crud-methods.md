@@ -30,7 +30,7 @@ create:
   column_values: # Fixed values (not parameterized)
     created_at: "now()"
     status: "'active'" # String literals need inner quotes
-  returning: "*" # PostgreSQL only. RETURNING clause
+  returning: "*" # PostgreSQL or SQLite. RETURNING clause
 ```
 
 **Generated SQL (PostgreSQL):**
@@ -58,7 +58,7 @@ update:
   skip_columns: [id, created_at] # Columns to exclude from SET
   column_values:
     updated_at: "now()"
-  returning: "*" # PostgreSQL only
+  returning: "*" # PostgreSQL or SQLite
 ```
 
 **Generated SQL:**
@@ -120,9 +120,9 @@ SELECT * FROM users WHERE id = $1 AND deleted_at IS NULL LIMIT 1;
 find:
   name: FindUsers
   where: # WHERE conditions (all parameterized)
-    status: {} # status = $1
+    status: {} # status = $2
     role:
-      operator: "!=" # role != $2
+      operator: "!=" # role != $1
   where_additional: # Raw WHERE clauses
     - "created_at > $3"
   order:
@@ -136,7 +136,7 @@ find:
 ```sql
 -- name: FindUsers :many
 SELECT * FROM users
-WHERE status = $1 AND role != $2 AND created_at > $3
+WHERE role != $1 AND status = $2 AND (created_at > $3)
 ORDER BY created_at DESC
 LIMIT $4 OFFSET $5;
 ```
@@ -145,9 +145,12 @@ LIMIT $4 OFFSET $5;
 
 ### Where operators
 
+The generator sorts keys and numbers parameters in that order. Explicit
+PostgreSQL parameters in `where.value` or `where_additional` reserve their
+numbers. Each additional condition is grouped before combining it with AND.
+
 ```yaml
 where:
-  email: {}                    # email = $N (default operator)
   email:
     operator: "="              # Explicit equals
   age:
@@ -223,7 +226,7 @@ INSERT INTO users (name, email) VALUES (?, ?);
 
 ## Default Methods Inheritance
 
-Methods defined in `defaults.crud.methods` apply to all tables. Per-table `crud.methods` override specific methods. Only methods explicitly listed in a table's `crud.methods` are generated for that table.
+Only methods listed in a table’s `crud.methods` are generated. Each enabled method inherits settings from `defaults.crud.methods`. Per-table settings take precedence.
 
 ```yaml
 defaults:
@@ -248,11 +251,11 @@ tables:
 With `exclude_table_name: false` (default):
 
 - create → `Create{Table}` (e.g., `CreateUser`)
-- get → `Get{Table}ByID` (e.g., `GetUserByID`)
+- get → `Get{Table}` (e.g., `GetUser`)
 
 With `exclude_table_name: true`:
 
 - create → `Create`
-- get → `GetByID`
+- get → `Get`
 
 The `name` field always overrides the generated name.

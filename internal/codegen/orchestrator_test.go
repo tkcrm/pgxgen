@@ -401,3 +401,57 @@ func TestCustomQueryScope(t *testing.T) {
 	_, err = gen.Generate(t.Context(), opts)
 	require.NoError(t, err)
 }
+
+func TestCustomQueryTableDirectory(t *testing.T) {
+	tmp, path := setupTestProject(t)
+	cfg := newTestConfig(false)
+	s := &cfg.Schemas[0]
+	s.Tables["shop.orders"] = config.TableConfig{QueriesDir: "special"}
+	s.CustomQueries = []config.CustomQueryConfig{
+		{Name: "OrderCount", Table: "shop.orders", Type: "one", SQL: "SELECT 1"},
+		{Name: "AccountCount", Table: "shop.accounts", Type: "one", SQL: "SELECT 1"},
+		{Name: "Explicit", Table: "shop.orders", OutputDir: "reports", Type: "one", SQL: "SELECT 1"},
+	}
+	s.Engine = "postgresql"
+	ddl := "CREATE SCHEMA shop; CREATE TABLE shop.orders (id int); CREATE TABLE shop.accounts (id int);"
+	require.NoError(t, os.WriteFile(filepath.Join(tmp, "sql", "migrations", "001_init.sql"), []byte(ddl), 0o644))
+	delete(s.Tables, "users")
+	s.Tables["shop.accounts"] = config.TableConfig{}
+	_, err := NewOrchestrator(logger.New(), cfg, path).Generate(t.Context(), GenerateOpts{Targets: []string{"crud"}})
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(tmp, "special", "custom_ordercount_gen.sql"))
+	assert.FileExists(t, filepath.Join(tmp, "sql", "queries", "shop_accounts", "custom_accountcount_gen.sql"))
+	assert.FileExists(t, filepath.Join(tmp, "reports", "custom_explicit_gen.sql"))
+}
+
+func TestIsolatedCustomTemplates(t *testing.T) {
+	tmp, path := setupTestProject(t)
+	dir := filepath.Join(tmp, "templates")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sqlite"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sqlite", "get.sql.tmpl"), []byte("-- custom get\n"), 0o644))
+	for _, tc := range []struct {
+		name, dir string
+		custom    bool
+	}{
+		{"relative", "templates", true},
+		{"default after custom", "", false},
+		{"absolute", dir, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := newTestConfig(false)
+			if tc.dir != "" {
+				cfg.Templates = &config.TemplatesConfig{CrudDir: tc.dir}
+			}
+			results, err := NewOrchestrator(logger.New(), cfg, path).Generate(t.Context(), GenerateOpts{Targets: []string{"crud"}, DryRun: true})
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			sql := string(results[0].Content)
+			require.Contains(t, sql, "DELETE FROM users")
+			if tc.custom {
+				require.Contains(t, sql, "-- custom get")
+			} else {
+				require.Contains(t, sql, "SELECT * FROM users")
+			}
+		})
+	}
+}

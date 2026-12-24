@@ -224,11 +224,14 @@ type TemplatesConfig struct {
 	ModelsDir string `yaml:"models_dir,omitempty"`
 }
 
-// ResolveQueriesDir returns the queries directory for a table.
+// ResolveQueriesDir resolves a raw table key for CRUD, custom queries and sqlc.
 func (s *SchemaConfig) ResolveQueriesDir(tableName string) string {
+	if dir := s.Tables[tableName].QueriesDir; dir != "" {
+		return dir
+	}
 	if s.Defaults != nil {
 		if s.Defaults.QueriesDirPrefix != "" {
-			return s.Defaults.QueriesDirPrefix + "/" + tableName
+			return s.Defaults.QueriesDirPrefix + "/" + ParseTableKey(tableName).GoName()
 		}
 		if s.Defaults.QueriesDir != "" {
 			return s.Defaults.QueriesDir

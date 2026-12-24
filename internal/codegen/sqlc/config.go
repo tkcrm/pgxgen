@@ -157,10 +157,7 @@ func buildEntries(schema *config.SchemaConfig) []sqlcSQLEntry {
 
 		// Use Go name for directory resolution (schema-prefixed when applicable)
 		goName := parts.GoName()
-		queriesDir := schema.ResolveQueriesDir(goName)
-		if tableConfig.QueriesDir != "" {
-			queriesDir = tableConfig.QueriesDir
-		}
+		queriesDir := schema.ResolveQueriesDir(tableName)
 
 		outputDir := schema.ResolveOutputDir(goName)
 		if tableConfig.OutputDir != "" {

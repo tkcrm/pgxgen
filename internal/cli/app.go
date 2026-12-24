@@ -150,7 +150,7 @@ func newSchemaCmd(_ logger.Logger) *cli.Command {
 			&cli.StringFlag{
 				Name:    "engine",
 				Aliases: []string{"e"},
-				Usage:   "Database engine (postgresql, mysql, sqlite)",
+				Usage:   "Database engine (postgresql, sqlite)",
 				Value:   "postgresql",
 			},
 		},
@@ -350,6 +350,8 @@ func newInitCmd(l logger.Logger) *cli.Command {
 			outputPrefix, _ := reader.ReadString('\n')
 			outputPrefix = cmp.Or(strings.TrimSpace(outputPrefix), defaultOutputPrefix)
 
+			driver, returning := exampleDefaults(engine)
+
 			// 5. Models
 			fmt.Print("Generate Go models? (y/n) [y]: ")
 			modelsAnswer, _ := reader.ReadString('\n')
@@ -376,7 +378,7 @@ func newInitCmd(l logger.Logger) *cli.Command {
 				sqlcSection = `
     sqlc:
       defaults:
-        sql_package: pgx/v5
+        sql_package: ` + driver + `
         emit_interface: true
         emit_json_tags: true
         emit_db_tags: true
@@ -397,13 +399,11 @@ schemas:
       queries_dir_prefix: %s
       output_dir_prefix: %s
       crud:
-        auto_clean: true
         exclude_table_name: true
         methods:
           create:
             skip_columns: [id, updated_at]
-            returning: "*"
-            column_values: { created_at: "now()" }
+            column_values: { created_at: "CURRENT_TIMESTAMP" }%s
       constants:
         include_column_names: true
 
@@ -418,7 +418,7 @@ schemas:
     #         find:
     #           limit: true
     #         delete: {}
-`, engine, schemaDir, modelsSection, sqlcSection, queriesPrefix, outputPrefix)
+`, engine, schemaDir, modelsSection, sqlcSection, queriesPrefix, outputPrefix, returning)
 
 			if err := os.WriteFile(configPath, []byte(yaml), 0o644); err != nil {
 				return fmt.Errorf("write config: %w", err)
@@ -465,7 +465,17 @@ func newExampleCmd(_ logger.Logger) *cli.Command {
 	}
 }
 
+// exampleDefaults keeps the interactive and printed configs in sync.
+func exampleDefaults(engine string) (driver, returning string) {
+	if engine == "postgresql" {
+		return "pgx/v5", `
+            returning: "*"`
+	}
+	return "database/sql", ""
+}
+
 func exampleConfig(engine string) string {
+	driver, returning := exampleDefaults(engine)
 	return fmt.Sprintf(`# pgxgen v2 configuration
 # Docs: https://github.com/tkcrm/pgxgen
 version: "2"
@@ -480,7 +490,7 @@ schemas:
       output_dir: internal/models
       output_file_name: models_gen.go
       package_name: models
-      package_path: github.com/your-org/your-project/internal/models
+      # package_path: inferred from the nearest go.mod
       emit_json_tags: true
       emit_db_tags: true
       # custom_types: [MyCustomType]  # types defined in models package
@@ -489,7 +499,7 @@ schemas:
     sqlc:
       # keep_generated_config: true  # keep .pgxgen/sqlc.yaml after run (default: false)
       defaults:
-        sql_package: pgx/v5
+        sql_package: %s
         emit_interface: true
         emit_json_tags: true
         emit_db_tags: true
@@ -517,13 +527,14 @@ schemas:
       # output_dir: internal/store
 
       crud:
-        auto_clean: true
-        exclude_table_name: true  # GetByID instead of GetUserByID
+        exclude_table_name: true  # Get instead of GetUser
         methods:
           create:
             skip_columns: [id, updated_at]
-            returning: "*"
-            column_values: { created_at: "now()" }
+            column_values: { created_at: "CURRENT_TIMESTAMP" }%s
+          update:
+            skip_columns: [id, created_at]
+            column_values: { updated_at: "CURRENT_TIMESTAMP" }%s
       constants:
         include_column_names: true
 
@@ -535,14 +546,8 @@ schemas:
         #   column: deleted_at
         crud:
           methods:
-            create:
-              skip_columns: [id, updated_at]
-              column_values: { created_at: "now()" }
-              returning: "*"
-            update:
-              skip_columns: [id, created_at]
-              column_values: { updated_at: "now()" }
-              returning: "*"
+            create: {}
+            update: {}
             get: { name: GetByID }
             delete: {}
             find:
@@ -567,8 +572,7 @@ schemas:
 # Custom templates (optional)
 # templates:
 #   crud_dir: .pgxgen/templates/crud
-#   models_dir: .pgxgen/templates/models
-`, engine, engine, engine)
+`, engine, engine, driver, engine, returning, returning)
 }
 
 func newVersionCmd(version string) *cli.Command {

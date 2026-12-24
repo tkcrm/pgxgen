@@ -20,7 +20,7 @@
     },
     "templates": {
       "type": "object",
-      "description": "Optional user-provided template directories that override the built-in templates for CRUD SQL and Go models.",
+      "description": "Optional custom templates for CRUD SQL.",
       "properties": {
         "crud_dir": {
           "type": "string",
@@ -28,7 +28,7 @@
         },
         "models_dir": {
           "type": "string",
-          "description": "Directory containing custom Go model templates. Files in this directory replace the built-in templates of the same name."
+          "description": "Reserved setting. The model generator currently renders Go directly."
         }
       },
       "additionalProperties": false
@@ -381,15 +381,15 @@
           "properties": {
             "auto_clean": {
               "type": "boolean",
-              "description": "Remove stale generated CRUD files that no longer correspond to a configured method."
+              "description": "Reserved setting. Generation currently leaves stale SQL files in place."
             },
             "exclude_table_name": {
               "type": "boolean",
-              "description": "Drop the table name from generated method names (e.g. `GetByID` instead of `GetUserByID`)."
+              "description": "Drop the table name from generated method names (e.g. `Get` instead of `GetUser`)."
             },
             "methods": {
               "type": "object",
-              "description": "Default method definitions applied to every table. Per-table `tables.{name}.crud.methods` overrides these key-by-key.",
+              "description": "Defaults for methods explicitly enabled under tables.{name}.crud.methods.",
               "additionalProperties": {
                 "$ref": "#/definitions/method"
               }
@@ -416,7 +416,7 @@
       "properties": {
         "primary_column": {
           "type": "string",
-          "description": "Name of the primary-key column. Used by CRUD methods like `get`, `update`, `delete` to build the WHERE clause when no explicit `where` is set."
+          "description": "Name of the primary-key column. Added to the WHERE clause of get, update and delete along with any other filters."
         },
         "queries_dir": {
           "type": "string",
@@ -485,7 +485,7 @@
         },
         "returning": {
           "type": "string",
-          "description": "RETURNING clause for INSERT/UPDATE/DELETE (PostgreSQL only). Use `*` to return all columns."
+          "description": "RETURNING clause for INSERT or UPDATE on PostgreSQL and SQLite. MySQL uses :exec."
         },
         "where": {
           "type": "object",

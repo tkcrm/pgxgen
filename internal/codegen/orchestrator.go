@@ -58,10 +58,6 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 		start := time.Now()
 		o.logger.Infof("generating for schema %q (engine: %s)", schema.Name, schema.Engine)
 
-		if o.cfg.Templates != nil && o.cfg.Templates.CrudDir != "" {
-			crud.SetCustomTemplateDir(filepath.Join(o.configDir, o.cfg.Templates.CrudDir))
-		}
-
 		debugf := func(format string, args ...any) {
 			if opts.Debug {
 				o.logger.Infof("[debug] "+format, args...)
@@ -216,7 +212,11 @@ func (o *Orchestrator) generateCrud(schema *config.SchemaConfig, cat *catalog.Ca
 		return nil, err
 	}
 
-	gen := crud.New(eng, schema.Renames())
+	var templateDir string
+	if o.cfg.Templates != nil && o.cfg.Templates.CrudDir != "" {
+		templateDir = o.resolvePath(o.cfg.Templates.CrudDir)
+	}
+	gen := crud.New(eng, schema.Renames(), templateDir)
 
 	tableNames := slices.Sorted(maps.Keys(schema.Tables))
 
@@ -240,11 +240,7 @@ func (o *Orchestrator) generateCrud(schema *config.SchemaConfig, cat *catalog.Ca
 			continue
 		}
 		goName := parts.GoName()
-		// Use Go name for directory and file paths
-		queriesDir := schema.ResolveQueriesDir(goName)
-		if tableConfig.QueriesDir != "" {
-			queriesDir = tableConfig.QueriesDir
-		}
+		queriesDir := schema.ResolveQueriesDir(tableName)
 		if queriesDir == "" {
 			return nil, fmt.Errorf("no queries_dir resolved for table %s", tableName)
 		}

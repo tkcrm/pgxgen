@@ -19,7 +19,7 @@ func newTestGenerator(t *testing.T, engineName string) *Generator {
 	t.Helper()
 	eng, err := engine.New(engineName)
 	require.NoError(t, err)
-	return New(eng, nil)
+	return New(eng, nil, "")
 }
 
 func generateTable(t *testing.T, engineName, tableName string, tableConfig config.TableConfig, defaultCrud *config.CrudDefaultsConfig, columns []string) string {
@@ -446,4 +446,75 @@ func TestCRUDMethodNameOverrides(t *testing.T) {
 	cfg.Crud.Methods["get"].Name = "Exists"
 	_, err = g.GenerateTable("categories", "categories", cfg, defaults, testColumns, make(naming.Scope))
 	require.ErrorContains(t, err, "conflicts")
+}
+
+func TestReadFilters(t *testing.T) {
+	for _, tc := range []struct{ engine, first, second string }{
+		{"postgresql", "$1", "$2"},
+		{"mysql", "?", "?"},
+		{"sqlite", "?", "?"},
+	} {
+		t.Run(tc.engine, func(t *testing.T) {
+			t.Parallel()
+			table := config.TableConfig{
+				PrimaryColumn: "id",
+				SoftDelete:    &config.SoftDeleteConfig{Column: "deleted_at"},
+				Crud: &config.TableCrudConfig{Methods: map[string]*config.MethodConfig{
+					"get":    {},
+					"exists": {},
+					"find": {Where: map[string]config.WhereParamConfig{
+						"email": {Operator: "LIKE"},
+						"name":  {Value: "'alice'"},
+						"role":  {},
+					}},
+				}},
+			}
+			sql := generateTable(t, tc.engine, "users", table, nil, testColumns)
+			assert.Contains(t, sql, "FROM users WHERE id="+tc.first+" AND deleted_at IS NULL LIMIT 1")
+			assert.Contains(t, sql, "EXISTS (SELECT 1 FROM users WHERE deleted_at IS NULL LIMIT 1)")
+			assert.Contains(t, sql, "WHERE email LIKE "+tc.first+" AND name = 'alice' AND role="+tc.second+" AND deleted_at IS NULL")
+			table.Crud.Methods["exists"].Where = map[string]config.WhereParamConfig{"id": {}}
+			table.PrimaryColumn = ""
+			sql = generateTable(t, tc.engine, "users", table, nil, testColumns)
+			assert.Contains(t, sql, "EXISTS (SELECT 1 FROM users WHERE id="+tc.first+" AND deleted_at IS NULL LIMIT 1)")
+			assert.Contains(t, sql, "SELECT * FROM users WHERE deleted_at IS NULL LIMIT 1")
+		})
+	}
+}
+
+func TestMySQLWritesWithReturning(t *testing.T) {
+	table := config.TableConfig{PrimaryColumn: "id", Crud: &config.TableCrudConfig{
+		Methods: map[string]*config.MethodConfig{
+			"create": {Returning: "*"},
+			"update": {Returning: "*"},
+		},
+	}}
+	sql := generateTable(t, "mysql", "users", table, nil, testColumns)
+	require.Contains(t, sql, "-- name: CreateUser :exec")
+	require.Contains(t, sql, "-- name: UpdateUser :exec")
+	require.NotContains(t, sql, "RETURNING")
+}
+
+func TestExplicitFiltersAndPlaceholders(t *testing.T) {
+	table := config.TableConfig{
+		PrimaryColumn: "id",
+		SoftDelete:    &config.SoftDeleteConfig{Column: "deleted_at"},
+		Crud: &config.TableCrudConfig{Methods: map[string]*config.MethodConfig{
+			"find": {
+				Where: map[string]config.WhereParamConfig{
+					"age":         {Operator: ">=", Value: "$2"},
+					"archived_at": {Value: "IS NULL"},
+					"score":       {Value: ">= 1"},
+					"status":      {Operator: "IN"},
+				},
+				WhereAdditional: []string{"role = 'x' OR role = '$3'", "created_at < $4::timestamp"},
+				Limit:           true,
+			},
+			"delete": {WhereAdditional: []string{"role = 'x' OR role = 'y'"}},
+		}},
+	}
+	sql := generateTable(t, "postgresql", "users", table, nil, testColumns)
+	assert.Contains(t, sql, "WHERE age >= $2 AND archived_at IS NULL AND score >= 1 AND status IN ($1)")
+	assert.Contains(t, sql, "AND (role = 'x' OR role = '$3') AND (created_at < $4::timestamp) AND deleted_at IS NULL LIMIT $3 OFFSET $5")
+	assert.Contains(t, sql, "WHERE id=$1 AND (role = 'x' OR role = 'y')")
 }

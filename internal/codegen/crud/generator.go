@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"text/template"
+	"unicode"
 
+	pg "github.com/sqlc-dev/oliphant"
 	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/engine"
@@ -37,15 +41,29 @@ type TemplateData struct {
 	LimitClause      string
 }
 
+// ReadWhere combines the query filters and the soft-delete predicate.
+// Custom templates can still use the individual fields.
+func (data TemplateData) ReadWhere() string {
+	if !data.SoftDeleteWhere {
+		return data.WhereClause
+	}
+	predicate := data.SoftDeleteColumn + " IS NULL"
+	if data.WhereClause == "" {
+		return "WHERE " + predicate
+	}
+	return data.WhereClause + " AND " + predicate
+}
+
 // Generator generates CRUD SQL files from config and catalog.
 type Generator struct {
-	eng     engine.Engine
-	renames naming.Renames
+	eng         engine.Engine
+	renames     naming.Renames
+	templateDir string
 }
 
 // New creates a new CRUD generator for the given engine.
-func New(eng engine.Engine, renames naming.Renames) *Generator {
-	return &Generator{eng: eng, renames: renames}
+func New(eng engine.Engine, renames naming.Renames, templateDir string) *Generator {
+	return &Generator{eng: eng, renames: renames, templateDir: templateDir}
 }
 
 // GenerateTable generates all CRUD SQL for a single table.
@@ -123,11 +141,13 @@ func (g *Generator) buildTemplateData(
 		data.SoftDeleteColumn = tableConfig.SoftDelete.Column
 	}
 
-	paramIndex := 1
-	nextPlaceholder := func() string {
-		p := g.eng.ParamPlaceholder(paramIndex)
-		paramIndex++
-		return p
+	where := methodCfg.Where
+	if methodName == "get" || methodName == "update" || methodName == "delete" {
+		where = withPrimaryColumn(where, tableConfig.PrimaryColumn)
+	}
+	nextPlaceholder, err := g.placeholders(where, methodCfg.WhereAdditional)
+	if err != nil {
+		return nil, "", err
 	}
 
 	var templateFile string
@@ -136,24 +156,23 @@ func (g *Generator) buildTemplateData(
 	case "create":
 		templateFile = "create"
 		data.OperationType = "exec"
-		if methodCfg.Returning != "" {
+		if methodCfg.Returning != "" && g.eng.SupportsReturning() {
 			data.OperationType = "one"
 			data.Returning = methodCfg.Returning
 		}
 		filtered := filterColumns(allColumns, methodCfg.SkipColumns)
-		data.Columns = g.buildColumns(filtered, methodCfg.ColumnValues, &paramIndex)
+		data.Columns = buildColumns(filtered, methodCfg.ColumnValues, nextPlaceholder)
 
 	case "update":
 		templateFile = "update"
 		data.OperationType = "exec"
-		if methodCfg.Returning != "" {
+		if methodCfg.Returning != "" && g.eng.SupportsReturning() {
 			data.OperationType = "one"
 			data.Returning = methodCfg.Returning
 		}
 		filtered := filterColumns(allColumns, methodCfg.SkipColumns)
-		data.Columns = g.buildSetColumns(filtered, methodCfg.ColumnValues, &paramIndex)
-		where := withPrimaryColumn(methodCfg.Where, tableConfig.PrimaryColumn)
-		data.WhereClause = g.buildWhereClause(where, methodCfg.WhereAdditional, &paramIndex)
+		data.Columns = buildColumns(filtered, methodCfg.ColumnValues, nextPlaceholder)
+		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
 
 	case "delete":
 		if tableConfig.SoftDelete != nil {
@@ -161,20 +180,18 @@ func (g *Generator) buildTemplateData(
 		} else {
 			templateFile = "delete"
 		}
-		where := withPrimaryColumn(methodCfg.Where, tableConfig.PrimaryColumn)
-		data.WhereClause = g.buildWhereClause(where, methodCfg.WhereAdditional, &paramIndex)
+		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
 
 	case "get":
 		templateFile = "get"
-		where := withPrimaryColumn(methodCfg.Where, tableConfig.PrimaryColumn)
-		data.WhereClause = g.buildWhereClause(where, methodCfg.WhereAdditional, &paramIndex)
+		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
 		if tableConfig.SoftDelete != nil {
 			data.SoftDeleteWhere = true
 		}
 
 	case "find":
 		templateFile = "find"
-		data.WhereClause = g.buildWhereClause(methodCfg.Where, methodCfg.WhereAdditional, &paramIndex)
+		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
 		if tableConfig.SoftDelete != nil {
 			data.SoftDeleteWhere = true
 		}
@@ -187,14 +204,14 @@ func (g *Generator) buildTemplateData(
 
 	case "total":
 		templateFile = "total"
-		data.WhereClause = g.buildWhereClause(methodCfg.Where, methodCfg.WhereAdditional, &paramIndex)
+		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
 		if tableConfig.SoftDelete != nil {
 			data.SoftDeleteWhere = true
 		}
 
 	case "exists":
 		templateFile = "exists"
-		data.WhereClause = g.buildWhereClause(methodCfg.Where, methodCfg.WhereAdditional, &paramIndex)
+		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
 		if tableConfig.SoftDelete != nil {
 			data.SoftDeleteWhere = true
 		}
@@ -208,7 +225,7 @@ func (g *Generator) buildTemplateData(
 		// For copyfrom, columns with column_values (SQL expressions) cannot be used
 		// since CopyFrom doesn't execute SQL. Exclude them — DB defaults will apply.
 		filtered = filterColumns(filtered, slices.Collect(maps.Keys(methodCfg.ColumnValues)))
-		data.Columns = g.buildColumns(filtered, nil, &paramIndex)
+		data.Columns = buildColumns(filtered, nil, nextPlaceholder)
 
 	default:
 		return nil, "", fmt.Errorf("unknown method: %s", methodName)
@@ -218,7 +235,7 @@ func (g *Generator) buildTemplateData(
 }
 
 func (g *Generator) renderTemplate(name string, data *TemplateData) ([]byte, error) {
-	tmplContent, err := getTemplate(g.eng.Name(), name)
+	tmplContent, err := g.getTemplate(name)
 	if err != nil {
 		return nil, err
 	}
@@ -253,29 +270,67 @@ func (g *Generator) defaultMethodName(method, tableName string, defaultCrud *con
 	return verb + g.renames.Resolve(tableName)
 }
 
-func (g *Generator) buildColumns(columns []string, columnValues map[string]string, paramIndex *int) []ColumnData {
+// PostgreSQL can mix explicit parameters in SQL fragments with automatically
+// numbered ones. Use its scanner to ignore quoted strings and comments.
+func (g *Generator) placeholders(where map[string]config.WhereParamConfig, extra []string) (func() string, error) {
+	reserved := make(map[int]bool)
+	if g.eng.Name() == "postgresql" {
+		fragments := slices.Clone(extra)
+		for _, cond := range where {
+			if cond.Value != "" {
+				fragments = append(fragments, cond.Value)
+			}
+		}
+		for _, fragment := range fragments {
+			if !strings.Contains(fragment, "$") {
+				continue
+			}
+			scan, err := pg.Scan(fragment)
+			if err != nil {
+				return nil, fmt.Errorf("scan WHERE expression: %w", err)
+			}
+			for _, tok := range scan.Tokens {
+				if tok.Token == pg.Token_PARAM {
+					n, err := strconv.Atoi(fragment[tok.Start+1 : tok.End])
+					if err != nil {
+						return nil, fmt.Errorf("read parameter number: %w", err)
+					}
+					reserved[n] = true
+				}
+			}
+		}
+	}
+	index := 0
+	return func() string {
+		index++
+		for reserved[index] {
+			index++
+		}
+		return g.eng.ParamPlaceholder(index)
+	}, nil
+}
+
+func buildColumns(columns []string, columnValues map[string]string, nextPlaceholder func() string) []ColumnData {
 	result := make([]ColumnData, 0, len(columns))
 	for _, col := range columns {
 		cd := ColumnData{Name: col}
 		if val, ok := columnValues[col]; ok {
 			cd.Placeholder = val
 		} else {
-			cd.Placeholder = g.eng.ParamPlaceholder(*paramIndex)
-			*paramIndex++
+			cd.Placeholder = nextPlaceholder()
 		}
 		result = append(result, cd)
 	}
 	return result
 }
 
-func (g *Generator) buildSetColumns(columns []string, columnValues map[string]string, paramIndex *int) []ColumnData {
-	return g.buildColumns(columns, columnValues, paramIndex)
-}
+// Older configs can supply a comparison (e.g. "IS NULL") as the whole value.
+var comparisonPrefix = regexp.MustCompile(`(?i)^(?:[=<>!~]|(?:is|in|like|ilike|between|similar|not)\b)`)
 
-func (g *Generator) buildWhereClause(
+func buildWhereClause(
 	where map[string]config.WhereParamConfig,
 	whereAdditional []string,
-	paramIndex *int,
+	nextPlaceholder func() string,
 ) string {
 	if len(where) == 0 && len(whereAdditional) == 0 {
 		return ""
@@ -288,24 +343,29 @@ func (g *Generator) buildWhereClause(
 
 	for _, col := range keys {
 		wp := where[col]
+		operator := cmp.Or(wp.Operator, "=")
 		if wp.Value != "" {
-			operator := wp.Operator
-			if operator != "" {
-				parts = append(parts, fmt.Sprintf("%s %s %s", col, operator, wp.Value))
+			if wp.Operator == "" && comparisonPrefix.MatchString(strings.TrimSpace(wp.Value)) {
+				parts = append(parts, col+" "+wp.Value)
 			} else {
-				parts = append(parts, fmt.Sprintf("%s %s", col, wp.Value))
+				parts = append(parts, fmt.Sprintf("%s %s %s", col, operator, wp.Value))
 			}
+			continue
+		}
+		placeholder := nextPlaceholder()
+		if strings.EqualFold(operator, "IN") || strings.EqualFold(operator, "NOT IN") {
+			placeholder = "(" + placeholder + ")"
+		}
+		if strings.IndexFunc(operator, unicode.IsLetter) >= 0 {
+			parts = append(parts, fmt.Sprintf("%s %s %s", col, operator, placeholder))
 		} else {
-			operator := cmp.Or(wp.Operator, "=")
-			parts = append(parts, fmt.Sprintf("%s%s%s", col, operator, g.eng.ParamPlaceholder(*paramIndex)))
-			*paramIndex++
+			parts = append(parts, col+operator+placeholder)
 		}
 	}
 
-	parts = append(parts, whereAdditional...)
-
-	if len(parts) == 0 {
-		return ""
+	// Keep OR expressions inside their own predicate, including for updates and deletes.
+	for _, condition := range whereAdditional {
+		parts = append(parts, "("+condition+")")
 	}
 
 	return "WHERE " + strings.Join(parts, " AND ")
