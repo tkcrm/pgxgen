@@ -49,6 +49,68 @@ func (o *Orchestrator) protectInputs(ctx context.Context, plan *generationPlan, 
 			}
 		}
 	}
+	if len(plan.inputs) > 1 || len(plan.cleanup.enabled) > 0 {
+		return o.checkQueryDirectories(ctx, plan)
+	}
+	return nil
+}
+
+// A migration scan would turn newly generated SQL into a protected input
+// on the next run. Only the same schema can recognize its own unchanged
+// queries, and cleanup adds ownership markers that prevent an exact match.
+func (o *Orchestrator) checkQueryDirectories(ctx context.Context, plan *generationPlan) error {
+	type migrationDir struct {
+		input *schemaInput
+		info  os.FileInfo
+	}
+	var dirs []migrationDir
+	for _, in := range plan.inputs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		info, err := os.Stat(o.resolvePath(in.schema.SchemaDir))
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			dirs = append(dirs, migrationDir{in, info})
+		}
+	}
+	for _, in := range plan.inputs {
+		seen := make(map[string]bool)
+		for _, q := range in.queries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			parent := filepath.Dir(q.dest)
+			if seen[parent] {
+				continue
+			}
+			seen[parent] = true
+			info, err := os.Stat(parent)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			for _, dir := range dirs {
+				if !os.SameFile(info, dir.info) {
+					continue
+				}
+				reader := dir.input.schema
+				cleanup := plan.cleanup.enabled[in.schema.Name] || plan.cleanup.enabled[reader.Name]
+				if in == dir.input && !cleanup {
+					continue
+				}
+				err := fmt.Errorf("schema %q SQL output %q is in schema %q schema_dir %q: use a separate queries_dir or custom query output_dir", in.schema.Name, q.path, reader.Name, reader.SchemaDir)
+				if cleanup {
+					return fmt.Errorf("auto_clean: %w", err)
+				}
+				return err
+			}
+		}
+	}
 	return nil
 }
 

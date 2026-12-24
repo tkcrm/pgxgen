@@ -132,7 +132,7 @@ func TestWriteColumnsSQLiteRowID(t *testing.T) {
 			col := cat.FindTable("docs").Columns[0]
 			require.Equal(t, tc.alias, col.RowIDAlias)
 			require.Equal(t, tc.nullable, col.IsNullable())
-			require.True(t, col.NotNull, "retain legacy model mapping for primary keys")
+			require.Equal(t, !tc.nullable, col.NotNull)
 		})
 	}
 }

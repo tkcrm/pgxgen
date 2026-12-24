@@ -175,6 +175,7 @@ jobs:
           fi
 
       - name: Open the pull request
+        shell: bash
         run: |
           version="${TAG#v}"
           branch="bump/pgxgen-$version"

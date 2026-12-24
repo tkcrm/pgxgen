@@ -41,6 +41,10 @@ func (r *registrations) replace(inputs watchInputs) error {
 
 func register(w *fsnotify.Watcher, inputs, existing watchInputs) error {
 	for _, dir := range slices.Sorted(maps.Keys(inputs)) {
+		// A missing migration directory is polled until it reappears.
+		if d := inputs[dir]; len(d.roots) > 0 && !d.migrations && len(d.files) == 0 {
+			continue
+		}
 		if existing[dir] == nil {
 			if err := w.Add(dir); err != nil {
 				return fmt.Errorf("watch directory %q: %w", dir, err)
@@ -59,8 +63,8 @@ func (r *registrations) install(w *fsnotify.Watcher, inputs watchInputs) {
 		r.watchDirs(nil)
 	}
 	// Some backends watch the target inode and never report replacement
-	// of the link itself. Also check for newly available query inputs.
-	if inputs.hasLinks() || r.sources != nil {
+	// of the watched directory or link. Also check for newly available query inputs.
+	if inputs.needsPoll() || r.sources != nil {
 		r.poll = time.NewTicker(debounceDelay)
 	}
 }
@@ -208,17 +212,19 @@ func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs fun
 	}
 	for ctx.Err() == nil {
 		var name string
+		var refresh bool
 		if (pending != "" || configChange != "") && debounce == nil && active == nil {
 			var open bool
 			name, open = w.waitingChange()
 			if !open {
 				return
 			}
-			// Some symlink replacements are visible only by polling.
+			// Some replacements are visible only by polling.
 			// Check before starting a pending generation even when the
 			// debounce timer won the select against the poll ticker.
 			if name == "" && configChange == "" && w.poll != nil {
-				name = w.inputs.changedLink()
+				name = w.inputs.changedPath()
+				refresh = name != ""
 			}
 			if name == "" && configChange == "" {
 				name = w.sourceChanges(ctx, record)
@@ -262,7 +268,8 @@ func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs fun
 					continue
 				}
 			case <-w.pollInputs():
-				name = w.inputs.changedLink()
+				name = w.inputs.changedPath()
+				refresh = name != ""
 				if name == "" {
 					name = w.sourceChanges(ctx, record)
 				}
@@ -278,7 +285,7 @@ func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs fun
 			}
 		}
 		record(name)
-		if w.inputs.replaced(name) {
+		if refresh || w.inputs.replaced(name) {
 			next, err := loadInputs()
 			if err == nil {
 				// Refreshing any link replaces all registrations. Preserve

@@ -370,6 +370,13 @@ defaults:
     auto_clean: true
 ```
 
+Keep generated CRUD and custom query SQL out of other schemas’ migration
+directories, even when cleanup is off. With `auto_clean` enabled, also keep
+it out of the generating schema’s own migration directory. Use a separate
+`queries_dir` or custom query `output_dir`. A subdirectory works because
+migration discovery is non-recursive. If your schema is a single file,
+you can point `schema_dir` directly at that file instead.
+
 1. Keep the current tables, methods and output paths. Back up the project.
    On an existing project, use version control and generator comments to
    identify this config's previous SQL and Go outputs. Move only those

@@ -199,6 +199,9 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan) ([]Gene
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := plan.checkGeneratedDeclarations(ctx, results, cleanup); err != nil {
+		return nil, err
+	}
 	return cleanup.finish(results, plan.dryRun)
 }
 

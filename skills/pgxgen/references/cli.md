@@ -218,7 +218,8 @@ still stops the command.
 For a single `schema_dir` file, watch reacts to edits and atomic replacements
 of that file. For a directory, watch tracks its immediate `.sql` files,
 ignoring case and excluding `.down.sql`. Shared directories are watched
-once.
+once. When you replace a migration directory or point its symlink to a
+different directory, watch follows the new directory and regenerates.
 
 For each enabled CRUD method, watch checks the corresponding override in
 `templates.crud_dir/<engine>/<method>.sql.tmpl`, including `soft_delete` for

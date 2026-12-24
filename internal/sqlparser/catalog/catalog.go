@@ -67,20 +67,18 @@ type Column struct {
 	Default      string // raw SQL expression, e.g. "uuid_generate_v4()", "CURRENT_TIMESTAMP"
 	IsPrimary    bool
 
-	SerialType        string // Original PostgreSQL serial shorthand while its default remains active.
-	AutoIncrement     bool   // MySQL AUTO_INCREMENT or explicit SQLite AUTOINCREMENT.
-	RowIDAlias        bool   // SQLite single-column INTEGER PRIMARY KEY, including implicit assignment.
-	SQLiteUntyped     bool   // An omitted SQLite type has no affinity, unlike an explicit ANY.
-	SQLiteNullableKey bool   // Ordinary rowid tables can have nullable primary key columns.
-	PrimaryKeyDesc    bool   // Inline SQLite PRIMARY KEY DESC is not a rowid alias.
-	Generated         *GeneratedColumn
-	Identity          *Identity // PostgreSQL generated identity, distinct from an ordinary default.
+	SerialType     string // Original PostgreSQL serial shorthand while its default remains active.
+	AutoIncrement  bool   // MySQL AUTO_INCREMENT or explicit SQLite AUTOINCREMENT.
+	RowIDAlias     bool   // SQLite single-column INTEGER PRIMARY KEY, including implicit assignment.
+	SQLiteUntyped  bool   // An omitted SQLite type has no affinity, unlike an explicit ANY.
+	PrimaryKeyDesc bool   // Inline SQLite PRIMARY KEY DESC is not a rowid alias.
+	Generated      *GeneratedColumn
+	Identity       *Identity // PostgreSQL generated identity, distinct from an ordinary default.
 }
 
-// IsNullable reflects SQL storage semantics while preserving NotNull for
-// existing model mappings that treat all SQLite primary keys as required.
+// IsNullable reports whether the column can store NULL.
 func (c *Column) IsNullable() bool {
-	return c.SQLiteNullableKey || (!c.NotNull && !c.AutoIncrement)
+	return !c.NotNull && !c.AutoIncrement
 }
 
 // GeneratedColumn is a computed expression evaluated by the database.

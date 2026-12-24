@@ -450,6 +450,11 @@ func (id identifiers) buildColumns(columns []string, columnValues map[string]str
 		cd := ColumnData{Name: id.quoteColumn(col)}
 		if val, ok := columnValues[col]; ok {
 			cd.Placeholder = val
+			// Keep the next separator (or the closing parenthesis) out of
+			// a line comment at the end of a fixed SQL expression.
+			if id.mayEndInComment(val) {
+				cd.Placeholder += "\n"
+			}
 		} else {
 			cd.Placeholder = nextPlaceholder()
 		}
@@ -465,11 +470,15 @@ func (id identifiers) mayDisjoin(sql string) bool {
 	return strings.Contains(strings.ToUpper(sql), "OR") || (id.dialect == "mysql" && strings.Contains(sql, "||"))
 }
 
+func (id identifiers) mayEndInComment(sql string) bool {
+	lastLine := sql[strings.LastIndexByte(sql, '\n')+1:]
+	return strings.Contains(lastLine, "--") || (id.dialect == "mysql" && strings.Contains(lastLine, "#"))
+}
+
 func (id identifiers) groupCondition(term string, group bool) string {
 	// A trailing line comment must not swallow the closing parenthesis or
 	// any subsequent filters, even when the condition contains no OR.
-	lastLine := term[strings.LastIndexByte(term, '\n')+1:]
-	if strings.Contains(lastLine, "--") || (id.dialect == "mysql" && strings.Contains(lastLine, "#")) {
+	if id.mayEndInComment(term) {
 		return "(" + term + "\n)"
 	}
 	if group {

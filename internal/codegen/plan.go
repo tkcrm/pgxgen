@@ -229,6 +229,11 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 			return nil, err
 		}
 		if input.sqlc == nil {
+			if opts.includes("models") {
+				if err := sqlcgen.CheckStandaloneViews(o.configDir, input.schema, input.catalog, planned); err != nil {
+					return nil, fmt.Errorf("schema %q: sqlc: %w", input.schema.Name, err)
+				}
+			}
 			if input.schema.Sqlc != nil && len(outputs.existing) > 0 && (opts.includes("models") || opts.includes("constants")) {
 				if err := o.checkPartialQueries(ctx, input, checkQuery); err != nil {
 					return nil, fmt.Errorf("schema %q: check SQL inputs: %w", input.schema.Name, err)
@@ -238,6 +243,9 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 		}
 		if err := input.sqlc.SelectQueries(ctx, o.configDir, planned, removed, stale, checkQuery); err != nil {
 			return nil, fmt.Errorf("schema %q: queries_dir: %w", input.schema.Name, err)
+		}
+		if err := input.sqlc.CheckViews(input.catalog); err != nil {
+			return nil, fmt.Errorf("schema %q: sqlc: %w", input.schema.Name, err)
 		}
 		plan.steps = append(plan.steps, generationStep{stage: "sqlc", input: input})
 	}

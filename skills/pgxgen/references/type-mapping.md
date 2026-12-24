@@ -46,8 +46,10 @@ column, set `go_struct_tag` in `sqlc.overrides.columns`.
 
 SQLite updates dependent views when you rename a column. sqlc retains the
 original field names in its view models. If a rename changes a shared view
-model, pgxgen stops and identifies the view. Recreate it in your migrations
-so both generators see the new names.
+model, pgxgen stops and identifies the view when you validate or generate
+models or sqlc packages. This includes handwritten queries in `sqlc.packages` and
+`defaults.queries_dir`, even if you omit `tables`. Recreate the view in
+your migrations so both generators see the new names.
 
 ```sql
 ALTER TABLE users RENAME COLUMN name TO display_name;
@@ -58,6 +60,13 @@ CREATE VIEW roster AS SELECT id, display_name FROM users;
 An explicit alias such as `name AS title` can keep a view field stable.
 For complex views with joins, nested queries, grouping or ordering, drop the
 dependent views before the rename and recreate them afterwards.
+
+## PostgreSQL view fields
+
+In a view, `SELECT count(id), upper(name)` produces the columns `count`
+and `upper`. Update callers of shared models to use `Count` and `Upper`.
+To keep a field such as `CountID`, use `count(id) AS count_id` in the view.
+Give each call a distinct alias when using the same function twice.
 
 ## Names and enums
 
@@ -311,6 +320,25 @@ as `id BIGINT NOT NULL` to give both generators the same nullability.
 | decimal, numeric                       | `float64`         | `sql.NullFloat64` | `*float64`          |
 | json, jsonb                            | `json.RawMessage` | `json.RawMessage` | —                   |
 | blob                                   | `[]byte`          | `[]byte`          | —                   |
+
+### SQLite primary keys
+
+On ordinary rowid tables, `id TEXT PRIMARY KEY` permits `NULL`. This also
+applies to each column of a composite key that lacks `NOT NULL`. Shared
+models now use the nullable type and the `nullable: true` entry in
+`sqlc.overrides.types` when present. These fields no longer receive
+`models.custom_tags`. Check any explicit column or model type overrides
+for support for `NULL`.
+
+After regenerating, check `user.ID.Valid` before reading `user.ID.String`
+for a text key. With `models.emit_pointers_for_null: true`, check
+`user.ID != nil` before dereferencing `*user.ID`. If every row needs a key,
+fix existing null values and migrate to `id TEXT NOT NULL PRIMARY KEY`.
+Check sqlc query parameters and local models separately.
+
+Primary key fields remain non-nullable in `STRICT` and `WITHOUT ROWID`
+tables and for rowid aliases such as `id INTEGER PRIMARY KEY`. The inline
+form `id INTEGER PRIMARY KEY DESC` does not alias the rowid.
 
 ## Overriding Types
 
