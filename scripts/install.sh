@@ -88,9 +88,11 @@ work=$created
 work_id=$(identity "$work")
 
 download() {
-  reserve_file "$2"
+  local source=$1 path=$2
+  shift 2
+  reserve_file "$path"
   curl --disable --fail --silent --show-error --location --globoff --proto '=https' --proto-redir '=https' \
-    --connect-timeout 15 --max-time 180 --output "$2" "$1" || fail "download failed: $1"
+    --connect-timeout 15 --max-time 180 "$@" --output "$path" "$source" || fail "download failed: $source"
 }
 
 download "https://api.github.com/repos/$repo/releases/latest" "$work/release.json"
@@ -98,13 +100,40 @@ tag=$(jq -er '.tag_name | select(type == "string" and test("^v[0-9][0-9A-Za-z.+-
   fail "invalid release tag"
 directory="pgxgen_${tag}_${platform}_${arch}"
 asset="$directory.tar.gz"
-url=$(jq -er --arg name "$asset" '
-  [.assets[] | select(.name == $name)] | select(length == 1) |
-  .[0].browser_download_url | select(type == "string" and startswith("https://"))
-' "$work/release.json") || fail "expected one download for $asset"
+asset_url() {
+  jq -er --arg name "$1" '
+    [.assets[] | select(.name == $name)] | select(length == 1) |
+    .[0].browser_download_url | select(type == "string" and startswith("https://"))
+  ' "$work/release.json"
+}
+
+url=$(asset_url "$asset") || fail "expected one download for $asset"
+checksums_url=$(asset_url checksums.txt) || fail "expected one download for checksums.txt"
+download "$checksums_url" "$work/checksums.txt" --max-filesize 65536
+# Older curl versions cannot enforce --max-filesize on chunked responses.
+[[ $(wc -c < "$work/checksums.txt") -le 65536 ]] || fail "checksums.txt is too large"
+# Read the whole list as data. Never pass filenames from it to a checksum tool.
+expected=$(jq -eRs -r --arg name "$asset" '
+  rtrimstr("\n") | split("\n") |
+  map(if test("^[0-9a-f]{64}  [0-9A-Za-z._+-]+\\z")
+      then {name: .[66:], digest: .[:64]}
+      else error("malformed SHA-256 entry") end) |
+  group_by(.name) |
+  if any(.[]; length != 1) then error("duplicate checksum")
+  else .[] | .[0] | select(.name == $name) | .digest end
+' "$work/checksums.txt") || fail "expected one SHA-256 for $asset in checksums.txt"
+
 echo "Downloading $asset"
 archive="$work/release.tar.gz"
 download "$url" "$archive"
+if command -v sha256sum >/dev/null; then
+  actual=$(sha256sum < "$archive") || fail "cannot calculate SHA-256 for $asset"
+elif command -v shasum >/dev/null; then
+  actual=$(shasum -a 256 < "$archive") || fail "cannot calculate SHA-256 for $asset"
+else
+  fail "install sha256sum or shasum and try again"
+fi
+[[ ${actual%% *} == "$expected" ]] || fail "SHA-256 mismatch for $asset against checksums.txt"
 # Some tar readers do not verify the gzip trailer.
 gzip -t "$archive" || fail "invalid gzip stream in $asset"
 

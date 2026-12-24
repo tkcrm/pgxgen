@@ -3,6 +3,8 @@ package ver
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -23,12 +25,12 @@ type limits struct {
 }
 
 type releaseClient struct {
-	client                        *http.Client
-	latestURL                     string
-	executable                    func() (string, error)
-	rename                        func(string, string) error
-	platform, arch                string
-	metadata, archive, extraction limits
+	client                                   *http.Client
+	latestURL                                string
+	executable                               func() (string, error)
+	rename                                   func(string, string) error
+	platform, arch                           string
+	metadata, checksums, archive, extraction limits
 }
 
 func newReleaseClient() *releaseClient {
@@ -40,6 +42,7 @@ func newReleaseClient() *releaseClient {
 		platform:   runtime.GOOS,
 		arch:       runtime.GOARCH,
 		metadata:   limits{bytes: 4 << 20, timeout: 5 * time.Second},
+		checksums:  limits{bytes: 64 << 10, timeout: 15 * time.Second},
 		archive:    limits{bytes: 128 << 20, timeout: 2 * time.Minute},
 		extraction: limits{bytes: 512 << 20, timeout: 30 * time.Second},
 	}
@@ -97,23 +100,19 @@ func (c *releaseClient) checkAndUpdateVersion(ctx context.Context, l logger.Logg
 	dirName := fmt.Sprintf("pgxgen_v%s_%s_%s", strings.TrimPrefix(latestRelease.TagName, "v"), c.platform, c.arch)
 	assetName := dirName + ".tar.gz"
 
-	// Get download URL from release assets
-	var downloadURL string
-	for _, asset := range latestRelease.Assets {
-		if assetName == asset.Name {
-			downloadURL = asset.BrowserDownloadURL
-			break
-		}
+	downloadURL, err := latestRelease.assetURL(assetName)
+	if err != nil {
+		return err
 	}
-
-	if downloadURL == "" {
-		return fmt.Errorf("asset %s not found in release", assetName)
+	checksum, err := c.releaseChecksum(ctx, &latestRelease, assetName)
+	if err != nil {
+		return fmt.Errorf("verify %s: %w", assetName, err)
 	}
 
 	l.Infof("Found asset download URL: %s", downloadURL)
 	l.Info("Downloading archive...")
 
-	if err := c.installRelease(ctx, target, dirName, downloadURL); err != nil {
+	if err := c.installRelease(ctx, target, dirName, downloadURL, checksum); err != nil {
 		return fmt.Errorf("update %q: %w", target.path, err)
 	}
 
@@ -153,7 +152,7 @@ func (c *releaseClient) fetch(ctx context.Context, url string, dst io.Writer, bo
 	return ctx.Err()
 }
 
-func (c *releaseClient) installRelease(ctx context.Context, target executableTarget, dirName, downloadURL string) error {
+func (c *releaseClient) installRelease(ctx context.Context, target executableTarget, dirName, downloadURL, checksum string) error {
 	if err := target.check(); err != nil {
 		return err
 	}
@@ -165,8 +164,12 @@ func (c *releaseClient) installRelease(ctx context.Context, target executableTar
 
 	binaryName := releaseBinaryName(c.platform)
 	err = stage.writeFile("release.tar.gz", func(archive *os.File) error {
-		if err := c.fetch(ctx, downloadURL, archive, c.archive); err != nil {
+		hash := sha256.New()
+		if err := c.fetch(ctx, downloadURL, io.MultiWriter(archive, hash), c.archive); err != nil {
 			return fmt.Errorf("failed to download archive: %w", err)
+		}
+		if hex.EncodeToString(hash.Sum(nil)) != checksum {
+			return fmt.Errorf("SHA-256 mismatch for %s.tar.gz against %s", dirName, checksumFile)
 		}
 		if _, err := archive.Seek(0, io.SeekStart); err != nil {
 			return err

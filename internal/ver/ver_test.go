@@ -1,6 +1,8 @@
 package ver
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -66,7 +68,7 @@ func TestInstallRelease(t *testing.T) {
 		client.client = server.Client()
 		target, err := resolveExecutable(exe)
 		require.NoError(t, err)
-		installErr := client.installRelease(t.Context(), target, dirName, server.URL)
+		installErr := client.installRelease(t.Context(), target, dirName, server.URL, fmt.Sprintf("%x", sha256.Sum256(body)))
 
 		got, err := os.ReadFile(exe)
 		require.NoError(t, err)
