@@ -16,7 +16,8 @@ const debounceDelay = 500 * time.Millisecond
 
 // Watch watches schema directories and regenerates on changes.
 func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPath string) error {
-	if err := cfg.ValidateWriteFilters(); err != nil {
+	orch := codegen.NewOrchestrator(l, cfg, configPath)
+	if err := orch.Validate(); err != nil {
 		return err
 	}
 
@@ -66,7 +67,6 @@ func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPat
 			}
 			debounceTimer = time.AfterFunc(debounceDelay, func() {
 				l.Infof("change detected: %s, regenerating...", filepath.Base(event.Name))
-				orch := codegen.NewOrchestrator(l, cfg, configPath)
 				_, err := orch.Generate(ctx, codegen.GenerateOpts{})
 				if err != nil {
 					l.Infof("generate error: %s", err)

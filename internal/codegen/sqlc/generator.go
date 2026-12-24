@@ -37,15 +37,23 @@ func (g *Generator) Run(schema *config.SchemaConfig) error {
 }
 
 // RunContext owns a private config for the lifetime of its sqlc process.
-func (g *Generator) RunContext(ctx context.Context, schema *config.SchemaConfig) (result error) {
+func (g *Generator) RunContext(ctx context.Context, schema *config.SchemaConfig) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cfg, err := buildSQLCConfig(g.configDir, schema)
+	prepared, err := Prepare(g.configDir, schema, false)
 	if err != nil {
 		return err
 	}
+	return g.RunPrepared(ctx, prepared)
+}
 
+// RunPrepared runs sqlc using the settings resolved during preflight.
+func (g *Generator) RunPrepared(ctx context.Context, prepared *PreparedConfig) (result error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cfg, schema := prepared.cfg, prepared.schema
 	if len(cfg.SQL) == 0 {
 		g.logger.Info("no sqlc entries to generate, skipping sqlc")
 		return nil

@@ -31,10 +31,29 @@ pgxgen generate --dry-run
 pgxgen generate --debug
 ```
 
-Validation checks required settings, parses the schema, and checks configured
-tables and primary columns. It does not compile queries. A dry run shows
-planned file actions and skips sqlc, which needs query files on disk.
-Use `--debug` for timing. The same flags work on the generation subcommands.
+`validate`, `generate` and `watch` check every schema before writing any files.
+They check configured tables, primary columns, soft-delete columns and write
+filters after applying defaults. A missing reference in the last schema stops
+the run before the first schema writes output.
+
+Validation checks all configured stages. Generation subcommands check the
+requirements for their selected stage. For example, `generate crud` needs
+a query directory for each table with enabled methods. It can run without a
+Go module or a Go output directory. With `sqlc` enabled, full generation needs
+a query path and a Go output directory for each configured table. For
+handwritten SQL alone, `queries_dir` can also name a file or glob. Each
+source must contain SQL or receive a query from CRUD or `custom_queries`
+before sqlc runs. Output directories may be created during generation.
+
+CRUD checks include method names, skipped columns, keys in `column_values`,
+and simple column references in `where`, `order.by` and `returning`. SQL
+expressions such as `lower(email)` are left to the SQL compiler. The
+built-in update template requires at least one column after `skip_columns`.
+
+Validation checks the shared model import path without compiling queries.
+A dry run shows planned file actions and skips model import resolution and
+sqlc, which needs query files on disk. Use `--debug` for timing. The same
+flags work on the generation subcommands.
 
 | Command | Result |
 | --- | --- |
