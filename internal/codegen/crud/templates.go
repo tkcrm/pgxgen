@@ -13,20 +13,11 @@ var embeddedTemplates embed.FS
 // getTemplate returns the template content for the given engine and method.
 // It first checks the custom template dir, then falls back to embedded.
 func (g *Generator) getTemplate(methodName string) (string, error) {
+	if data, found, err := g.customTemplate(methodName); found || err != nil {
+		return data, err
+	}
 	engineName := g.eng.Name()
 	fileName := methodName + ".sql.tmpl"
-
-	// Check custom templates first
-	if g.templateDir != "" {
-		customPath := filepath.Join(g.templateDir, engineName, fileName)
-		if data, err := os.ReadFile(customPath); err == nil {
-			return string(data), nil
-		} else if !os.IsNotExist(err) {
-			return "", fmt.Errorf("read custom template: %w", err)
-		}
-	}
-
-	// Fall back to embedded templates
 	path := fmt.Sprintf("templates/%s/%s", engineName, fileName)
 	data, err := embeddedTemplates.ReadFile(path)
 	if err != nil {
@@ -34,4 +25,19 @@ func (g *Generator) getTemplate(methodName string) (string, error) {
 	}
 
 	return string(data), nil
+}
+
+func (g *Generator) customTemplate(method string) (string, bool, error) {
+	if g.templateDir == "" {
+		return "", false, nil
+	}
+	path := filepath.Join(g.templateDir, g.eng.Name(), method+".sql.tmpl")
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read custom template: %w", err)
+	}
+	return string(data), true, nil
 }

@@ -11,10 +11,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 
-	"github.com/go-playground/validator/v10"
 	"github.com/tkcrm/pgxgen/internal/codegen"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/config/example"
@@ -23,7 +21,6 @@ import (
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/formatters"
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/lexer"
 	"github.com/tkcrm/pgxgen/internal/sqlparser"
-	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 	"github.com/tkcrm/pgxgen/internal/updater"
 	"github.com/tkcrm/pgxgen/internal/watcher"
 	"github.com/tkcrm/pgxgen/pkg/logger"
@@ -261,67 +258,10 @@ func newValidateCmd(l logger.Logger) *cli.Command {
 				return err
 			}
 
-			if err := cfg.ValidateWriteFilters(); err != nil {
+			orch := codegen.NewOrchestrator(l, cfg, cmd.String("config"))
+			if err := orch.Validate(); err != nil {
 				return err
 			}
-
-			// Validate with go-playground/validator
-			validate := validator.New()
-			if err := validate.Struct(cfg); err != nil {
-				return fmt.Errorf("config validation failed:\n%w", err)
-			}
-
-			configDir := filepath.Dir(cmd.String("config"))
-
-			// Validate each schema
-			for _, schema := range cfg.Schemas {
-				schemaDir := schema.SchemaDir
-				if !filepath.IsAbs(schemaDir) {
-					schemaDir = filepath.Join(configDir, schemaDir)
-				}
-
-				// Check schema_dir exists
-				if _, err := os.Stat(schemaDir); os.IsNotExist(err) {
-					return fmt.Errorf("schema %q: schema_dir %q does not exist", schema.Name, schema.SchemaDir)
-				}
-
-				// Try parsing schema
-				parser, err := sqlparser.NewParser(schema.Engine)
-				if err != nil {
-					return fmt.Errorf("schema %q: %w", schema.Name, err)
-				}
-
-				files, err := sqlparser.ResolveSchemaFiles(schemaDir)
-				if err != nil {
-					return fmt.Errorf("schema %q: resolve files: %w", schema.Name, err)
-				}
-
-				cat, err := parser.ParseSchema(files)
-				if err != nil {
-					return fmt.Errorf("schema %q: parse error: %w", schema.Name, err)
-				}
-
-				// Validate tables exist in schema
-				for tableName, tableConfig := range schema.Tables {
-					t := cat.FindTable(tableName)
-					if t == nil {
-						return fmt.Errorf("schema %q: table %q not found in SQL schema", schema.Name, tableName)
-					}
-
-					// Validate primary_column exists
-					if tableConfig.PrimaryColumn != "" {
-						colFound := slices.ContainsFunc(t.Columns, func(c *catalog.Column) bool {
-							return c.Name == tableConfig.PrimaryColumn
-						})
-						if !colFound {
-							return fmt.Errorf("schema %q: table %q: primary_column %q not found", schema.Name, tableName, tableConfig.PrimaryColumn)
-						}
-					}
-				}
-
-				l.Infof("schema %q: valid (%d tables, %d SQL files)", schema.Name, len(schema.Tables), len(files))
-			}
-
 			l.Info("config is valid")
 			return nil
 		},
