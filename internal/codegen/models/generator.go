@@ -105,11 +105,7 @@ func renderModelsRaw(
 		sqlcOverrides = &resolved
 	}
 	modelName := func(name, schema string) string {
-		key := naming.Qualified(name, schema, cat.DefaultSchema)
-		if sqlcDefaults == nil || !sqlcDefaults.EmitExactTableNames {
-			key = naming.Singular(key)
-		}
-		return renames.Resolve(key)
+		return renames.Resolve(ModelKey(name, schema, cat.DefaultSchema, sqlcDefaults))
 	}
 
 	skipped, err := skippedEnums(cfg.SkipEnums, cat)
@@ -347,29 +343,9 @@ func resolveType(
 	mapOpts typemap.Options,
 	sqlcOverrides *config.SqlcOverridesConfig,
 ) fieldType {
-	colType := normalizeDbType(col.Type)
-	var typ fieldType
-	if sqlcOverrides != nil {
-		columnKey := tableName + "." + col.Name
-		for _, co := range sqlcOverrides.Columns {
-			if co.Column == columnKey && co.GoType != nil {
-				return sqlcFieldType(co.GoType)
-			}
-		}
-		for _, to := range sqlcOverrides.Types {
-			if normalizeDbType(to.DbType) == colType && to.Nullable == !col.NotNull {
-				typ = sqlcFieldType(to.GoType)
-				break
-			}
-		}
-	}
-	if typ.name == "" {
-		for _, override := range cfg.TypeOverrides {
-			if normalizeDbType(override.SqlType) == colType {
-				typ = fieldType{name: override.GoType, importPath: override.Import}
-				break
-			}
-		}
+	typ, source := typeOverride(cfg, tableName, col, sqlcOverrides)
+	if source == columnOverride {
+		return typ
 	}
 	if typ.name == "" {
 		typ.name = mapper.GoType(col, enums, mapOpts)
@@ -380,11 +356,72 @@ func resolveType(
 	return typ
 }
 
+const columnOverride = "sqlc.overrides.columns"
+
+// TypeSource identifies the shared model override selected by resolveType.
+// Pass the same qualified column list used for rendering.
+func TypeSource(cfg *config.ModelsConfig, table string, col *catalog.Column, overrides *config.SqlcOverridesConfig) string {
+	_, source := typeOverride(cfg, table, col, overrides)
+	return source
+}
+
+func typeOverride(cfg *config.ModelsConfig, tableName string, col *catalog.Column, sqlcOverrides *config.SqlcOverridesConfig) (fieldType, string) {
+	colType := normalizeDbType(col.Type)
+	if sqlcOverrides != nil {
+		columnKey := tableName + "." + col.Name
+		for _, co := range sqlcOverrides.Columns {
+			if co.Column == columnKey && co.GoType != nil {
+				return sqlcFieldType(co.GoType), columnOverride
+			}
+		}
+		for _, to := range sqlcOverrides.Types {
+			if normalizeDbType(to.DbType) == colType && to.Nullable == !col.NotNull {
+				if typ := sqlcFieldType(to.GoType); typ.name != "" {
+					return typ, "sqlc.overrides.types"
+				}
+				break
+			}
+		}
+	}
+	if cfg == nil {
+		return fieldType{}, "sqlc"
+	}
+	for _, override := range cfg.TypeOverrides {
+		if normalizeDbType(override.SqlType) == colType {
+			return fieldType{name: override.GoType, importPath: override.Import}, "models.type_overrides"
+		}
+	}
+	return fieldType{}, "engine mapping"
+}
+
+// ModelKey applies the schema prefix and inflection before an explicit rename.
+func ModelKey(name, schema, defaultSchema string, defaults *config.SqlcDefaultsConfig) string {
+	key := naming.Qualified(name, schema, defaultSchema)
+	if defaults == nil || !defaults.EmitExactTableNames {
+		return naming.Singular(key)
+	}
+	return key
+}
+
 // normalizeDbType strips the pg_catalog. prefix and lowercases for consistent matching.
 func normalizeDbType(t string) string {
 	t = strings.ToLower(t)
 	t = strings.TrimPrefix(t, "pg_catalog.")
 	return t
+}
+
+// TagOverrides returns all column tags applied to this shared model field.
+func TagOverrides(table string, col *catalog.Column, overrides *config.SqlcOverridesConfig) []string {
+	var tags []string
+	if overrides != nil {
+		key := table + "." + col.Name
+		for _, co := range overrides.Columns {
+			if co.Column == key && co.GoStructTag != "" {
+				tags = append(tags, co.GoStructTag)
+			}
+		}
+	}
+	return tags
 }
 
 // buildTags builds struct tags for a column.
@@ -405,21 +442,14 @@ func buildTags(cfg *config.ModelsConfig, tableName string, col *catalog.Column, 
 	}
 
 	// A column-specific tag replaces the corresponding generated tag.
-	var extra []string
-	if sqlcOverrides != nil {
-		columnKey := tableName + "." + col.Name
-		for _, co := range sqlcOverrides.Columns {
-			if co.Column != columnKey || co.GoStructTag == "" {
-				continue
-			}
-			tag := reflect.StructTag(co.GoStructTag)
-			if _, ok := tag.Lookup("db"); ok {
-				emitDb = false
-			}
-			if _, ok := tag.Lookup("json"); ok {
-				emitJson = false
-			}
-			extra = append(extra, co.GoStructTag)
+	extra := TagOverrides(tableName, col, sqlcOverrides)
+	for _, value := range extra {
+		tag := reflect.StructTag(value)
+		if _, ok := tag.Lookup("db"); ok {
+			emitDb = false
+		}
+		if _, ok := tag.Lookup("json"); ok {
+			emitJson = false
 		}
 	}
 

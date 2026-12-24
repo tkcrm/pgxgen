@@ -73,7 +73,10 @@ dependency APIs against the selected module versions.
 | Go type, struct field, enum or tag | `internal/codegen/models/generator.go` and `internal/sqlparser/typemap/`. Check sqlc column overrides, sqlc type overrides, model overrides and engine mappings in that order. |
 | sqlc output, import path or driver | `internal/codegen/sqlc/config.go` builds entries, `models.go` resolves model imports and query-side overrides, `generator.go` invokes sqlc. |
 | Table and column constants | `internal/codegen/constants/generator.go` groups tables by output directory. `render.go` validates names and emits typed Go declarations. |
-| Generation order, paths, writes or watch | `internal/codegen/orchestrator.go`, `result.go`, `writer.go` and `internal/watcher/`. Keep watch mode on the same generation path. |
+| Generation order, paths, writes or watch | `internal/codegen/plan.go` prepares every schema and package. `orchestrator.go` renders the plan, then `writer.go` publishes results. Keep `internal/watcher/` on the same generation path. |
+| Write column inference | `internal/codegen/crud/write_columns.go` selects columns before placeholder allocation. Resolve table and default flags with `TableConfig.WriteColumnOptions`. Keep exclusions available to `explain`. |
+| Query routing | `internal/codegen/sqlc/routes.go` resolves table inputs, `sqlc.packages` and custom queries. Use the files selected by `preflight.go` for actual destinations. |
+| Read-only inspection | `internal/codegen/check.go` compares outputs and `explain.go` describes one configured table. Reuse the generation plan and `renderReadOnly`. Never write outputs or diagnostic snapshots from these commands. |
 | SQL formatting | Trace `internal/sqlfmt/sqlfmt.go` through `lexer/`, `parser/` and `formatters/`. Test comments, sqlc annotations and formatting twice. |
 | Consolidated DDL | `internal/ddlgen/` consumes the catalog. The `schema` command currently emits PostgreSQL and SQLite DDL. |
 | Installation, version or self-update | `scripts/install.sh`, `cmd/pgxgen/main.go`, `internal/updater/`, `internal/ver/` and `.goreleaser.yml`. Preserve the Homebrew guard and stage updates beside the executable for atomic rename. |
@@ -107,6 +110,18 @@ with the pgxgen skill. Keep them readable outside the repository. Update
 - When editing CRUD, test placeholders, soft delete and empty filters across
   all three engines. Verify that an OR condition cannot bypass a primary key
   or soft-delete predicate. Built-in read templates use `TemplateData.ReadWhere`.
+- For cursor pagination, keep both `find` pages in `buildMethods`. Use one
+  template snapshot for the first page and its `After` continuation. Check
+  the cursor predicate, parameter order, soft delete and source of the
+  effective cursor settings in `explain`. Resolve Go filenames from sqlc's
+  selected queries when aliases refer to the same SQL file.
+- Check `infer_primary_key` and `infer_write_columns` independently.
+  Verify explicit table opt-outs, generated columns, insert-only
+  `skip_default_columns`, empty updates and empty batch inserts. Use
+  `Column.IsNullable()` for SQL nullability, including SQLite primary keys.
+- In `watch`, follow config replacements, custom templates and handwritten
+  query sources. Keep generation serialized. Suppress the generator's own
+  writes by identity and content, including changes during a run.
 - Parse each schema once. Render CRUD, custom SQL and models in memory.
   Collect constants across schemas and write each package once. Run sqlc
   in a private workspace with the rendered queries and handwritten inputs.
@@ -147,6 +162,10 @@ go test -count=1 ./internal/config ./internal/cli
 go test -count=1 ./internal/sqlparser/... ./internal/ddlgen/...
 go test -count=1 ./internal/codegen/...
 go test -count=1 ./internal/codegen -run '^TestSharedModels$'
+go test -count=2 ./internal/cli -run '^Test(Explain|WriteColumns|InferPrimaryKey)'
+go test -count=2 ./internal/codegen -run '^Test(MixedQueryPackages|HandwrittenQueryPackages)'
+go test -count=2 ./internal/codegen ./internal/codegen/crud -run '^TestCursor'
+go test -race ./internal/watcher
 go test -count=1 ./internal/sqlfmt/...
 go test -count=1 ./internal/updater ./internal/ver
 ```
@@ -213,8 +232,10 @@ schemas:
         crud: {methods: {get: {}}}
 YAML
 go run ./cmd/pgxgen --config "$work/pgxgen.yaml" validate
+go run ./cmd/pgxgen --config "$work/pgxgen.yaml" explain main.users
 go run ./cmd/pgxgen --config "$work/pgxgen.yaml" generate --dry-run
 go run ./cmd/pgxgen --config "$work/pgxgen.yaml" generate
+go run ./cmd/pgxgen --config "$work/pgxgen.yaml" check
 GOWORK=off go -C "$work" build ./...
 ```
 

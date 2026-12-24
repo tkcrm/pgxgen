@@ -11,7 +11,7 @@ import (
 
 // Resolve the write set in catalog order before any placeholders are allocated.
 // Callers already normalized MySQL option names to the schema spelling.
-func (g *Generator) writeColumns(id identifiers, method string, table config.TableConfig, defaults *config.CrudDefaultsConfig, keys, skip []string, values map[string]string) ([]string, error) {
+func (g *Generator) writeColumns(data *TemplateData, id identifiers, method string, table config.TableConfig, defaults *config.CrudDefaultsConfig, keys, skip []string, values map[string]string) ([]string, error) {
 	infer, skipDefaults := table.WriteColumnOptions(defaults)
 	insert := method == "create" || method == "batch_create"
 	if !infer && (!insert || !skipDefaults) {
@@ -38,17 +38,16 @@ func (g *Generator) writeColumns(id identifiers, method string, table config.Tab
 			computed := col.Generated != nil || col.Identity != nil && col.Identity.Always
 			assigned := col.SerialType != "" || col.Identity != nil || col.AutoIncrement || col.RowIDAlias
 			key := col.IsPrimary || slices.Contains(keys, name) || id.column(table.PrimaryColumn) == name
-			if computed || !insert && (assigned || key) {
+			if computed || !insert && (assigned || key) || assigned && !override {
 				if override {
 					return nil, fmt.Errorf("column_values.%s cannot write a generated or immutable column with infer_write_columns", name)
 				}
-				continue
-			}
-			if assigned && !override {
+				data.InferredSkips = append(data.InferredSkips, name)
 				continue
 			}
 		}
 		if insert && skipDefaults && col.Default != "" && !override {
+			data.DefaultSkips = append(data.DefaultSkips, name)
 			continue
 		}
 		columns = append(columns, name)
