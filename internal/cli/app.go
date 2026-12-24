@@ -47,7 +47,7 @@ func NewApp(version string) *cli.Command {
 		Commands: []*cli.Command{
 			newGenerateCmd(l),
 			newSchemaCmd(l),
-			newMigrateCmd(l),
+			newMigrateCmd(),
 			newValidateCmd(l),
 			newInitCmd(l),
 			newWatchCmd(l),
@@ -194,7 +194,7 @@ func newSchemaCmd(_ logger.Logger) *cli.Command {
 	}
 }
 
-func newMigrateCmd(l logger.Logger) *cli.Command {
+func newMigrateCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "migrate",
 		Usage: "Migrate pgxgen.yaml from v1 to v2",
@@ -217,17 +217,20 @@ func newMigrateCmd(l logger.Logger) *cli.Command {
 				if err := migrateInPlace(pgxgenPath, sqlcPath, os.Rename); err != nil {
 					return fmt.Errorf("migration failed: %w", err)
 				}
-				l.Infof("backup saved to %s.v1.bak", pgxgenPath)
-				l.Infof("v2 config written to %s", pgxgenPath)
-			} else {
-				v2yaml, err := config.MigrateV1ToV2(pgxgenPath, sqlcPath)
-				if err != nil {
-					return fmt.Errorf("migration failed: %w", err)
+				report := fmt.Appendf(nil, "v2 config written to %s (backup saved to %s.v1.bak)\n", pgxgenPath, pgxgenPath)
+				if err := writeMigrationOutput(cmd.ErrWriter, report); err != nil {
+					return fmt.Errorf("config replaced but could not report backup location: %w", err)
 				}
-				fmt.Print(string(v2yaml))
+				return nil
 			}
 
-			l.Info("Migration complete. You can now delete your sqlc.yaml — pgxgen v2 generates it automatically.")
+			v2yaml, err := config.MigrateV1ToV2(pgxgenPath, sqlcPath)
+			if err != nil {
+				return fmt.Errorf("migration failed: %w", err)
+			}
+			if err := writeMigrationOutput(cmd.Writer, v2yaml); err != nil {
+				return fmt.Errorf("write v2 config: %w", err)
+			}
 			return nil
 		},
 	}
