@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,7 +59,8 @@ while (($#)); do
     case "$1" in
         -o|--output) out=$2; shift ;;
         https://api.github.com/repos/tkcrm/pgxgen/releases/latest) input="$FIXTURE/release.json" ;;
-        https://github.com/tkcrm/pgxgen/releases/download/v0.6.0/pgxgen_v0.6.0_linux_amd64.tar.gz) input="$FIXTURE/archive" ;;
+        https://github.com/tkcrm/pgxgen/releases/download/v0.6.0/pgxgen_v0.6.0_*.tar.gz) input="$FIXTURE/archive" ;;
+        https://github.com/tkcrm/pgxgen/releases/download/v0.6.0/checksums.txt) input="$FIXTURE/checksums.txt" ;;
     esac
     shift
 done
@@ -65,6 +68,7 @@ cat "$input" > "$out"`)
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "release.json"), []byte(`{
     "tag_name": "v0.6.0",
     "assets": [
+        {"name":"checksums.txt","browser_download_url":"https://github.com/tkcrm/pgxgen/releases/download/v0.6.0/checksums.txt"},
         {"name":"pgxgen_v0.6.0_linux_amd64.tar.gz.sig","browser_download_url":"https://example.invalid/wrong"},
         {"name":"pgxgen_v0.6.0_linux_amd64.tar.gz","browser_download_url":"https://github.com/tkcrm/pgxgen/releases/download/v0.6.0/pgxgen_v0.6.0_linux_amd64.tar.gz"}
     ]
@@ -94,6 +98,15 @@ func (f fixture) archive(t *testing.T, entries ...tar.Header) {
 	require.NoError(t, tw.Close())
 	require.NoError(t, gz.Close())
 	require.NoError(t, file.Close())
+	f.publishChecksums(t)
+}
+
+func (f fixture) publishChecksums(t *testing.T) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.root, "archive"))
+	require.NoError(t, err)
+	list := fmt.Sprintf("%x  %s.tar.gz.sig\n%x  %s.tar.gz\n", sha256.Sum256(nil), archiveDir, sha256.Sum256(data), archiveDir)
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "checksums.txt"), []byte(list), 0o600))
 }
 
 func (f fixture) execute(t *testing.T, wantErr string) {
@@ -256,6 +269,7 @@ func TestInstallRejectsCorruptPayload(t *testing.T) {
 	require.NotEqual(t, -1, start)
 	clear(payload[start : start+len(newFile)])
 	require.NoError(t, os.WriteFile(archive, payload, 0o600))
+	f.publishChecksums(t) // Test gzip integrity even for a matching checksum.
 	f.run(t, "invalid gzip")
 	assertFile(t, target, oldFile)
 }
@@ -311,8 +325,110 @@ exit 1`)
 	assertFile(t, filepath.Join(work, "pgxgen"), "keep\n")
 	assertFile(t, filepath.Join(work, "other"), "keep\n")
 	require.NoFileExists(t, filepath.Join(work, "release.json"))
+	require.NoFileExists(t, filepath.Join(work, "checksums.txt"))
 	require.NoFileExists(t, filepath.Join(work, "release.tar.gz"))
 	entries, err := os.ReadDir(f.bin)
 	require.NoError(t, err)
 	require.Empty(t, entries)
+}
+
+func TestInstallChecksumFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"missing asset", "checksums.txt"},
+		{"duplicate asset", "checksums.txt"},
+		{"download", "download failed"},
+		{"wrong name", "checksums.txt"},
+		{"empty", "checksums.txt"},
+		{"malformed", "checksums.txt"},
+		{"extra malformed", "checksums.txt"},
+		{"null byte", "checksums.txt"},
+		{"duplicate", "checksums.txt"},
+		{"conflicting", "checksums.txt"},
+		{"mismatch", "SHA-256 mismatch"},
+		{"excessive", "checksums.txt is too large"},
+		{"tool error", "cannot calculate SHA-256"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.archive(t, regularFile(member))
+			target := filepath.Join(f.bin, "pgxgen")
+			require.NoError(t, os.WriteFile(target, []byte(oldFile), 0o755))
+			for _, tool := range []string{"gzip", "tar"} {
+				f.stub(t, tool, `touch "$FIXTURE/extracted"; exit 1`)
+			}
+			sumPath := filepath.Join(f.root, "checksums.txt")
+			sums, err := os.ReadFile(sumPath)
+			require.NoError(t, err)
+			good := strings.Split(string(sums), "\n")[1]
+			bad := strings.Repeat("0", 64) + "  " + archiveDir + ".tar.gz"
+			list := good
+			switch tc.name {
+			case "missing asset", "duplicate asset":
+				path := filepath.Join(f.root, "release.json")
+				meta, err := os.ReadFile(path)
+				require.NoError(t, err)
+				if tc.name == "duplicate asset" {
+					meta = bytes.ReplaceAll(meta, []byte(archiveDir+".tar.gz.sig"), []byte("checksums.txt"))
+				} else {
+					meta = bytes.ReplaceAll(meta, []byte("checksums.txt"), []byte("checksums.txt.sig"))
+				}
+				require.NoError(t, os.WriteFile(path, meta, 0o600))
+			case "download":
+				require.NoError(t, os.Remove(sumPath))
+			case "wrong name":
+				list += ".sig"
+			case "empty":
+				list = ""
+			case "malformed":
+				list = "z" + good[1:]
+			case "null byte":
+				list += "\x00"
+			case "extra malformed":
+				list += "\n" + bad[1:]
+			case "duplicate":
+				list += "\n" + good
+			case "conflicting":
+				list += "\n" + bad
+			case "mismatch":
+				list = bad
+			case "excessive":
+				list += strings.Repeat("\n", 65536)
+			case "tool error":
+				f.stub(t, "sha256sum", "exit 1")
+			}
+			if tc.name != "download" {
+				require.NoError(t, os.WriteFile(sumPath, []byte(list), 0o600))
+			}
+			f.run(t, tc.want)
+			require.NoFileExists(t, filepath.Join(f.root, "extracted"))
+			assertFile(t, target, oldFile)
+		})
+	}
+}
+
+func TestInstallPlatforms(t *testing.T) {
+	for _, tc := range []struct{ system, arch, suffix string }{
+		{"Linux", "aarch64", "linux_arm64"},
+		{"Darwin", "arm64", "darwin_arm64"},
+		{"Darwin", "x86_64", "darwin_amd64"},
+	} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			f := setup(t)
+			dir := "pgxgen_v0.6.0_" + tc.suffix
+			f.stub(t, "uname", fmt.Sprintf(`if [[ ${1-} == -m ]]; then echo %s; else echo %s; fi`, tc.arch, tc.system))
+			f.archive(t, regularFile(dir+"/pgxgen"))
+			for _, name := range []string{"checksums.txt", "release.json"} {
+				path := filepath.Join(f.root, name)
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				data = bytes.ReplaceAll(data, []byte(archiveDir), []byte(dir))
+				require.NoError(t, os.WriteFile(path, data, 0o600))
+			}
+			f.run(t, "")
+			assertFile(t, filepath.Join(f.bin, "pgxgen"), newFile)
+		})
+	}
 }

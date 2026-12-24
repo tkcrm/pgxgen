@@ -73,10 +73,8 @@ func TestUpdateWindowsArchive(t *testing.T) {
 	const dirName = "pgxgen_v1.0.0_windows_amd64"
 	for _, member := range []string{"pgxgen.exe", "renamed.exe", "pgxgen"} {
 		t.Run(member, func(t *testing.T) {
-			metadata := func(w http.ResponseWriter, r *http.Request) {
-				_, _ = fmt.Fprintf(w, `{"tag_name":"v1.0.0","assets":[{"name":"%s.tar.gz","browser_download_url":"http://%s/archive"}]}`, dirName, r.Host)
-			}
-			f := newUpdateFixture(t, metadata, serveBody(archiveFixtureFor(t, dirName, member, tar.TypeReg)))
+			body := archiveFixtureFor(t, dirName, member, tar.TypeReg)
+			f := newReleaseFixture(t, dirName, nil, serveBody(body), serveChecksums(dirName, body))
 			f.client.platform = "windows"
 			f.client.arch = "amd64"
 			neighbor := f.exe

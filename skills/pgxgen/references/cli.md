@@ -261,8 +261,8 @@ that file and checks the destination again before renaming it. If the
 replacement fails, the previous executable stays in place.
 
 From a source checkout on macOS or Linux, `scripts/install.sh` downloads the
-latest release using `curl`, `jq`, `gzip` and `tar`. It defaults to
-`/usr/local/bin`.
+latest release using `curl`, `jq`, `gzip`, `tar` and either `sha256sum` or
+`shasum`. It defaults to `/usr/local/bin`.
 Set `PGXGEN_INSTALL_DIR` to an existing absolute directory you can write to
 for a local installation without `sudo`.
 
@@ -275,3 +275,18 @@ PGXGEN_INSTALL_DIR="$HOME/.local/bin" bash scripts/install.sh
 The installer stages the executable in the destination directory, then
 renames it into place. It refuses to replace a symlink. A failed download,
 extraction or replacement leaves your previous executable in place.
+
+### Verify release downloads
+
+Before extracting an archive, both `pgxgen update` and `scripts/install.sh`
+compare its SHA-256 with the entry for its exact filename in the same
+release's `checksums.txt`. This checks integrity against the published file.
+It cannot authenticate the publisher if both files have been replaced.
+
+Both commands stop if the list is missing, malformed, contains duplicate
+names or lacks the requested archive. This applies to older releases too.
+On a mismatch, keep your existing binary and retry the download. If the
+problem persists, check the archive and checksum filenames on the
+[release page](https://github.com/tkcrm/pgxgen/releases) and report the tag
+and platform. For an older release without checksums, build from a trusted
+source checkout instead.

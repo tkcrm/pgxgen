@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -71,6 +72,15 @@ type updateFixture struct {
 
 func newUpdateFixture(t *testing.T, metadata, archive http.HandlerFunc) *updateFixture {
 	t.Helper()
+	return newReleaseFixture(t, testReleaseName(), metadata, archive, nil)
+}
+
+func serveChecksums(dir string, archive []byte) http.HandlerFunc {
+	return serveBody(fmt.Appendf(nil, "%x  %s.tar.gz\n", sha256.Sum256(archive), dir))
+}
+
+func newReleaseFixture(t *testing.T, dirName string, metadata, archive, checksums http.HandlerFunc) *updateFixture {
+	t.Helper()
 	dir := t.TempDir()
 	f := &updateFixture{client: newReleaseClient(), exe: filepath.Join(dir, testBinaryName())}
 	require.NoError(t, os.WriteFile(f.exe, []byte("old"), 0o755))
@@ -82,10 +92,17 @@ func newUpdateFixture(t *testing.T, metadata, archive http.HandlerFunc) *updateF
 	f.client.executable = func() (string, error) { return f.exe, nil }
 	if metadata == nil {
 		metadata = func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = fmt.Fprintf(w, `{"tag_name":"v1.0.0","assets":[{"name":"%s.tar.gz","browser_download_url":"%s/archive"}]}`, testReleaseName(), server.URL)
+			_, _ = fmt.Fprintf(w, `{"tag_name":"v1.0.0","assets":[
+				{"name":"%s.tar.gz","browser_download_url":"%s/archive"},
+				{"name":"checksums.txt","browser_download_url":"%s/checksums"}
+			]}`, dirName, server.URL, server.URL)
 		}
 	}
+	if checksums == nil {
+		checksums = serveChecksums(dirName, archiveFixture(t, tar.TypeReg))
+	}
 	mux.HandleFunc("/latest", metadata)
+	mux.HandleFunc("/checksums", checksums)
 	mux.HandleFunc("/archive", func(w http.ResponseWriter, r *http.Request) {
 		f.downloads.Add(1)
 		if archive == nil {
@@ -142,22 +159,29 @@ func TestUpdateResponseFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		metadata, archive http.HandlerFunc
+		body              []byte
 		want              string
 	}{
-		{"metadata status", status, nil, "503 Service Unavailable"},
-		{"malformed metadata", serveBody([]byte(`{"tag_name":`)), nil, "decode latest release"},
-		{"invalid version", serveBody([]byte(`{"tag_name":"bad"}`)), nil, "invalid version"},
-		{"missing asset", serveBody([]byte(`{"tag_name":"v1.0.0"}`)), nil, "not found"},
-		{"archive status", nil, status, "503 Service Unavailable"},
-		{"incomplete transfer", nil, short, "unexpected EOF"},
-		{"trailing garbage", nil, serveBody(append(bytes.Clone(valid), 1)), "unexpected data"},
-		{"truncated gzip footer", nil, serveBody(valid[:len(valid)-2]), "unexpected EOF"},
-		{"missing binary", nil, serveBody(archiveFixture(t)), "not found"},
-		{"duplicate binary", nil, serveBody(archiveFixture(t, tar.TypeReg, tar.TypeReg)), "duplicate"},
-		{"linked binary", nil, serveBody(archiveFixture(t, tar.TypeSymlink)), "regular file"},
+		{"metadata status", status, nil, nil, "503 Service Unavailable"},
+		{"malformed metadata", serveBody([]byte(`{"tag_name":`)), nil, nil, "decode latest release"},
+		{"invalid version", serveBody([]byte(`{"tag_name":"bad"}`)), nil, nil, "invalid version"},
+		{"missing asset", serveBody([]byte(`{"tag_name":"v1.0.0"}`)), nil, nil, "not found"},
+		{"archive status", nil, status, nil, "503 Service Unavailable"},
+		{"incomplete transfer", nil, short, nil, "unexpected EOF"},
+		{"trailing garbage", nil, nil, append(bytes.Clone(valid), 1), "unexpected data"},
+		{"truncated gzip footer", nil, nil, valid[:len(valid)-2], "unexpected EOF"},
+		{"missing binary", nil, nil, archiveFixture(t), "not found"},
+		{"duplicate binary", nil, nil, archiveFixture(t, tar.TypeReg, tar.TypeReg), "duplicate"},
+		{"linked binary", nil, nil, archiveFixture(t, tar.TypeSymlink), "regular file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newUpdateFixture(t, tc.metadata, tc.archive)
+			var checksums http.HandlerFunc
+			if tc.body != nil {
+				// Valid digest, malformed tarball. Reach the extraction checks.
+				tc.archive = serveBody(tc.body)
+				checksums = serveChecksums(testReleaseName(), tc.body)
+			}
+			f := newReleaseFixture(t, testReleaseName(), tc.metadata, tc.archive, checksums)
 			err := f.client.checkAndUpdateVersion(t.Context(), logger.New(), "v0.9.0")
 			require.ErrorContains(t, err, tc.want)
 			f.checkFiles(t, "old")
@@ -177,6 +201,7 @@ func TestUpdateLimits(t *testing.T) {
 		want      string
 	}{
 		{"metadata", func(c *releaseClient) { c.metadata.bytes = 10 }, "exceeds 10 bytes"},
+		{"checksums", func(c *releaseClient) { c.checksums.bytes = 12 }, "exceeds 12 bytes"},
 		{"archive", func(c *releaseClient) { c.archive.bytes = 12 }, "exceeds 12 bytes"},
 		{"expanded", func(c *releaseClient) { c.extraction.bytes = 2048 }, "expanded archive exceeds"},
 		{"extraction timeout", func(c *releaseClient) { c.extraction.timeout = 0 }, "deadline exceeded"},
@@ -192,7 +217,7 @@ func TestUpdateLimits(t *testing.T) {
 }
 
 func TestUpdateStalledBodies(t *testing.T) {
-	for _, target := range []string{"metadata", "archive"} {
+	for _, target := range []string{"metadata", "archive", "checksums"} {
 		for _, stop := range []string{"deadline", "cancel"} {
 			t.Run(target+"/"+stop, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
@@ -211,13 +236,17 @@ func TestUpdateStalledBodies(t *testing.T) {
 						t.Error("request body was not closed")
 					}
 				}
-				var metadata, archive http.HandlerFunc
-				if target == "metadata" {
+				var metadata, archive, checksums http.HandlerFunc
+				switch target {
+				case "metadata":
 					metadata = stall
-				} else {
+				case "checksums":
+					checksums = stall
+				case "archive":
 					archive = stall
 				}
-				f := newUpdateFixture(t, metadata, archive)
+				f := newReleaseFixture(t, testReleaseName(), metadata, archive, checksums)
+				f.client.checksums.timeout = 300 * time.Millisecond
 				f.client.metadata.timeout = 300 * time.Millisecond
 				f.client.archive.timeout = 300 * time.Millisecond
 				err := f.client.checkAndUpdateVersion(ctx, logger.New(), "v0.9.0")
