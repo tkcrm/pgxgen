@@ -2,7 +2,10 @@ package config
 
 import (
 	"cmp"
+	"fmt"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // V2Config is the root configuration for pgxgen v2.
@@ -70,9 +73,32 @@ func (c *ModelsConfig) GetOutputFileName() string {
 
 // SqlcConfig defines sqlc auto-generation settings.
 type SqlcConfig struct {
+	Packages            []SqlcPackageConfig  `yaml:"packages,omitempty"`
 	Defaults            *SqlcDefaultsConfig  `yaml:"defaults,omitempty"`
 	Overrides           *SqlcOverridesConfig `yaml:"overrides,omitempty"`
 	KeepGeneratedConfig bool                 `yaml:"keep_generated_config,omitempty"`
+}
+
+// SqlcPackageConfig routes query sources independently of table CRUD.
+type SqlcPackageConfig struct {
+	Queries             QuerySources `yaml:"queries"`
+	OutputDir           string       `yaml:"output_dir"`
+	QueryParameterLimit *int         `yaml:"query_parameter_limit,omitempty"`
+}
+
+// QuerySources rejects null entries that yaml.v3 silently drops from []string.
+type QuerySources []string
+
+func (sources *QuerySources) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.SequenceNode {
+		return fmt.Errorf("line %d: sqlc package queries must be a list of strings", node.Line)
+	}
+	for i, item := range node.Content {
+		if item.ShortTag() != "!!str" {
+			return fmt.Errorf("line %d: sqlc package queries[%d] must be a string", item.Line, i)
+		}
+	}
+	return node.Decode((*[]string)(sources))
 }
 
 // SqlcDefaultsConfig holds default sqlc gen.go options applied to all repos.
@@ -220,6 +246,11 @@ type CustomQueryConfig struct {
 	Table     string `yaml:"table,omitempty"`
 	OutputDir string `yaml:"output_dir,omitempty"`
 	SQL       string `yaml:"sql" validate:"required"`
+}
+
+// Filename is shared by the SQL writer and the sqlc input planner.
+func (q CustomQueryConfig) Filename() string {
+	return "custom_" + strings.ToLower(q.Name) + "_gen.sql"
 }
 
 // TemplatesConfig selects user-provided CRUD SQL templates.

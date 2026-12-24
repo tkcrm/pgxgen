@@ -246,11 +246,55 @@ reuse identical snapshots. Changed settings create a new file, so you can
 delete old snapshots after inspection. An edited snapshot or a symlink at
 the chosen path stops generation without replacing it.
 
+### Generate Go from handwritten SQL
+
+A schema can compile queries without a `tables` section. To move from a
+separate sqlc v2 file, copy its `schema` path into `schema_dir`, its
+`queries` paths into a list and `gen.go.out` into `output_dir`. Put common
+Go settings under `sqlc.defaults`. For example, given migrations that
+create `users(id, email)` and named SQL queries in both input directories,
+use this complete project configuration.
+
+```yaml
+version: "2"
+schemas:
+  - name: app
+    engine: sqlite
+    schema_dir: sql/migrations
+    sqlc:
+      defaults: {sql_package: database/sql, emit_interface: true}
+      packages:
+        - queries: [sql/a, sql/b]
+          output_dir: store
+          query_parameter_limit: 2
+    custom_queries:
+      - name: ListUserEmails
+        type: many
+        output_dir: sql/a
+        sql: SELECT email FROM users ORDER BY email;
+```
+
+End each query with a semicolon so the same SQL works with PostgreSQL,
+MySQL and SQLite. Run `pgxgen generate` and `go build ./...` from the
+module root. Removing
+`custom_queries` leaves the handwritten methods. Add `models` as usual to
+share model types between packages.
+
+Each `sqlc.packages[].queries` entry can name a file, a directory of
+immediate `.sql` files or a quoted glob such as `"sql/*/*.sql"`. Sources
+must contain existing or planned SQL, except when cleanup retires their
+last managed file. Overlapping sources in the same package use each file
+once. Tables and package entries targeting the same Go directory share
+one query namespace and must agree on the effective
+`query_parameter_limit`. The default is 1. A query source cannot feed
+two different packages in one schema.
+
 ## Custom SQL and templates
 
 For a custom query, set `table` to use the table's resolved query directory.
 An explicit `output_dir` takes precedence and refers to **SQL output**.
-Ensure sqlc reads that directory.
+Omit `sqlc` to keep custom queries as SQL files only. Running
+`pgxgen generate crud` also writes SQL without compiling Go.
 
 ```yaml
 custom_queries:
@@ -260,6 +304,22 @@ custom_queries:
     sql: |
       SELECT email FROM users ORDER BY email;
 ```
+
+When sqlc is enabled, pgxgen routes each generated custom file as follows.
+
+1. A matching table source or `sqlc.packages` source determines its Go
+   package. Without tables or explicit packages, a fixed
+   `defaults.queries_dir` and `defaults.output_dir` pair also includes
+   handwritten SQL from that directory. The directory can be empty or
+   absent if the custom file lives elsewhere.
+2. If no source matches and there is exactly one Go destination, pgxgen
+   adds only the generated file. Other SQL files beside it stay outside
+   the package. With no declared sources, a fixed `defaults.output_dir`
+   suffices. A custom query using `table` without an explicit SQL path
+   can also use the per-table directory prefixes.
+3. If no destination exists, more than one matches, or several packages
+   exist and none matches, generation stops. Add the intended source to
+   `sqlc.packages` or adjust the paths to leave one match.
 
 To override a CRUD template, add a top-level `templates` section beside
 `schemas`. Paths can be absolute or relative to the config directory.

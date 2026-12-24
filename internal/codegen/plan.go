@@ -149,16 +149,26 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 				return nil, err
 			}
 		}
-		if selected.Sqlc != nil {
-			input.sqlc, err = sqlcgen.PrepareTables(o.configDir, input.schema, input.tables, opts.DryRun)
-			if err != nil {
-				return nil, fmt.Errorf("schema %q: sqlc: %w", s.Name, err)
-			}
-			if err := outputs.sqlcPackages(input, o.configDir, origin+" sqlc"); err != nil {
-				return nil, err
-			}
-		}
 		plan.inputs = append(plan.inputs, input)
+	}
+
+	// An implicit query directory may receive its only SQL from a later
+	// schema. Collect all planned paths before activating sqlc packages.
+	for i, input := range plan.inputs {
+		if !opts.includes("sqlc") || input.schema.Sqlc == nil {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		input.sqlc, err = sqlcgen.PrepareTables(o.configDir, input.schema, input.tables, opts.DryRun, planned)
+		if err != nil {
+			return nil, fmt.Errorf("schema %q: sqlc: %w", input.schema.Name, err)
+		}
+		origin := fmt.Sprintf("schema %q (schemas[%d]) sqlc", input.schema.Name, i)
+		if err := outputs.sqlcPackages(input, o.configDir, origin); err != nil {
+			return nil, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

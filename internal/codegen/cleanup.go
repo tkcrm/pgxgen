@@ -326,6 +326,18 @@ func (c *cleanupPlan) checkQueryAliases(ctx context.Context, inputs []*schemaInp
 				sources[source] = true
 			}
 		}
+		if sqlc := in.schema.Sqlc; sqlc != nil {
+			for _, pkg := range sqlc.Packages {
+				for _, source := range pkg.Queries {
+					if source != "" {
+						sources[source] = true
+					}
+				}
+			}
+			if d := in.schema.Defaults; len(in.tables) == 0 && len(sqlc.Packages) == 0 && d != nil && d.QueriesDir != "" {
+				sources[d.QueriesDir] = true
+			}
+		}
 		for _, query := range in.schema.CustomQueries {
 			dir := query.OutputDir
 			if dir == "" {
