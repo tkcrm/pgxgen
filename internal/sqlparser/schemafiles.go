@@ -29,15 +29,17 @@ func ResolveSchemaFiles(schemaPath string) ([]string, error) {
 		if e.IsDir() {
 			continue
 		}
-		name := strings.ToLower(e.Name())
-		if strings.HasSuffix(name, ".down.sql") {
-			continue
-		}
-		if strings.HasSuffix(name, ".sql") {
+		if IsMigrationFile(e.Name()) {
 			files = append(files, filepath.Join(schemaPath, e.Name()))
 		}
 	}
 
 	slices.Sort(files)
 	return files, nil
+}
+
+// IsMigrationFile reports whether a filename is included in a schema directory.
+func IsMigrationFile(name string) bool {
+	name = strings.ToLower(name)
+	return strings.HasSuffix(name, ".sql") && !strings.HasSuffix(name, ".down.sql")
 }

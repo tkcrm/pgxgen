@@ -76,8 +76,13 @@ It collects constants across schemas sharing an output directory.
 | `db.go`, `*.sql.go`, optional `querier.go` | Resolved Go output directory |
 | `constants_gen.go` | Resolved Go output directory |
 
-Run `pgxgen watch` to regenerate after changes to SQL files in the
-configured schema directories. Restart watch after changing the YAML.
+Run `pgxgen watch` to regenerate after changes to `schema_dir`. Paths are
+relative to the configuration file. For a single file, watch reacts to edits
+and atomic replacements and ignores other files in the same directory.
+For a directory, watch tracks changes to its immediate `.sql` files,
+ignoring case and excluding `.down.sql`. Shared directories are watched
+once. If any source is missing or inaccessible, watch reports the path
+and exits. Restart watch after changing the YAML.
 
 ## Inspect migrations
 
