@@ -1,18 +1,12 @@
 package codegen
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"go/token"
-	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/tkcrm/pgxgen/internal/codegen/constants"
@@ -23,17 +17,6 @@ import (
 	"github.com/tkcrm/pgxgen/internal/engine"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 )
-
-type schemaInput struct {
-	schema      *config.SchemaConfig
-	catalog     *catalog.Catalog
-	files       []string
-	modelPath   string
-	queryScopes map[string]naming.Scope
-	crudPaths   map[string]string
-	customPaths []string
-	sqlc        *sqlcgen.PreparedConfig
-}
 
 // Validate checks every configured stage without writing files.
 func (o *Orchestrator) Validate() error {
@@ -52,179 +35,33 @@ func (o *Orchestrator) ValidateContext(ctx context.Context) error {
 	return nil
 }
 
-// prepare uses the merged config and parses each catalog once, before any
-// generator can write an earlier schema's output.
-func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generationPlan, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := o.cfg.ValidateWriteFilters(); err != nil {
-		return nil, err
-	}
-	if o.cfg.Version != "2" || len(o.cfg.Schemas) == 0 {
-		return nil, errors.New("version 2 requires at least one entry in schemas")
-	}
-	check := validator.New()
-	check.RegisterTagNameFunc(func(f reflect.StructField) string {
-		name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
-		return name
-	})
-
-	cleanup, err := o.loadCleanup(opts)
-	if err != nil {
-		return nil, err
-	}
-	outputs := newOutputRegistry()
-	var constGen constants.Generator
-	planned := make(map[string]bool)
-	inputs := make([]*schemaInput, 0, len(o.cfg.Schemas))
-	for i := range o.cfg.Schemas {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		s := &o.cfg.Schemas[i]
-		selected := *s
-		if !o.shouldRun("models", opts) && (s.Sqlc == nil || !o.shouldRun("sqlc", opts)) {
-			selected.Models = nil
-		}
-		if !o.shouldRun("sqlc", opts) {
-			selected.Sqlc = nil
-		}
-		if err := check.Struct(selected); err != nil {
-			return nil, fmt.Errorf("schema %q (schemas[%d]): %w", s.Name, i, err)
-		}
-		if strings.TrimSpace(s.Name) == "" || strings.TrimSpace(s.SchemaDir) == "" {
-			return nil, fmt.Errorf("schemas[%d]: name and schema_dir cannot be blank", i)
-		}
-		if m := selected.Models; m != nil {
-			if err := o.checkDirectory("models.output_dir", m.OutputDir); err != nil {
-				return nil, fmt.Errorf("schema %q: %w", s.Name, err)
-			}
-			if !token.IsIdentifier(m.PackageName) || m.PackageName == "_" {
-				return nil, fmt.Errorf("schema %q: invalid models.package_name %q", s.Name, m.PackageName)
-			}
-		}
-		start := time.Now()
-		input, err := o.parseSchema(s)
-		if err != nil {
-			return nil, fmt.Errorf("schema %q: schema_dir %q: %w", s.Name, s.SchemaDir, err)
-		}
-		if opts.Debug {
-			o.logger.Infof("[debug] parse schema %q: %s", s.Name, time.Since(start))
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := o.validateSchema(ctx, input, check, opts); err != nil {
-			return nil, fmt.Errorf("schema %q: %w", s.Name, err)
-		}
-		origin := fmt.Sprintf("schema %q (schemas[%d])", s.Name, i)
-		if err := outputs.queries(input, origin, planned); err != nil {
-			return nil, err
-		}
-		if m := selected.Models; m != nil {
-			dir := o.resolvePath(m.OutputDir)
-			if o.shouldRun("models", opts) {
-				input.modelPath = filepath.Join(dir, m.GetOutputFileName())
-				dest, err := outputs.file(input.modelPath, origin+" models")
-				if err != nil {
-					return nil, err
-				}
-				if filepath.Dir(dest) != dir {
-					if err := outputs.goPackage(filepath.Dir(dest), origin+" models", m.PackageName, false); err != nil {
-						return nil, err
-					}
-				}
-			}
-			if err := outputs.goPackage(dir, origin+" models", m.PackageName, false); err != nil {
-				return nil, err
-			}
-		}
-		if o.shouldRun("constants", opts) {
-			if err := constGen.AddSchema(o.configDir, s, input.catalog); err != nil {
-				return nil, fmt.Errorf("generate constants for schema %s: %w", s.Name, err)
-			}
-		}
-		if selected.Sqlc != nil {
-			if cleanup == nil {
-				checked := make(map[string]bool)
-				for _, key := range slices.Sorted(maps.Keys(s.Tables)) {
-					if err := ctx.Err(); err != nil {
-						return nil, err
-					}
-					source := s.ResolveQueriesDir(key)
-					if checked[source] {
-						continue
-					}
-					checked[source] = true
-					if err := sqlcgen.CheckQuerySource(o.configDir, source, planned); err != nil {
-						return nil, fmt.Errorf("schema %q: table %q: queries_dir: %w", s.Name, key, err)
-					}
-				}
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			input.sqlc, err = sqlcgen.Prepare(o.configDir, s, opts.DryRun)
-			if err != nil {
-				return nil, fmt.Errorf("schema %q: sqlc: %w", s.Name, err)
-			}
-			if err := outputs.sqlcPackages(input, o.configDir, origin+" sqlc"); err != nil {
-				return nil, err
-			}
-		}
-		inputs = append(inputs, input)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	files, err := constGen.FilesForPackages(outputs.packages)
-	if err != nil {
-		return nil, err
-	}
-	for _, file := range files {
-		if _, err := outputs.file(file.Path, "constants for schemas ["+strings.Join(file.Schemas, ", ")+"]"); err != nil {
-			return nil, err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := outputs.checkSQLCQueries(); err != nil {
-		return nil, err
-	}
-	if cleanup != nil {
-		if err := cleanup.plan(ctx, inputs, outputs); err != nil {
-			return nil, fmt.Errorf("auto_clean: %w", err)
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return &generationPlan{inputs: inputs, constants: files, cleanup: cleanup}, nil
-}
-
-func (o *Orchestrator) validateSchema(ctx context.Context, in *schemaInput, check *validator.Validate, opts GenerateOpts) error {
+func (o *Orchestrator) validateSchema(ctx context.Context, in *schemaInput, check *validator.Validate, opts GenerateOpts, constGen *constants.Generator) error {
 	s := in.schema
 	eng, err := engine.New(s.Engine)
 	if err != nil {
 		return err
 	}
-	gen := crud.New(eng, s.Renames(), o.crudTemplateDir())
-	in.crudPaths = make(map[string]string)
-	for _, key := range slices.Sorted(maps.Keys(s.Tables)) {
+	in.generator = crud.New(eng, s.Renames(), o.crudTemplateDir())
+	in.tables = s.ResolvedTables()
+	for _, settings := range in.tables {
+		key := settings.Key
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		columns := crud.GetTableColumns(in.catalog, key)
-		if columns == nil {
+		table := in.catalog.FindTable(key)
+		if table == nil {
 			return fmt.Errorf("table %q not found in SQL schema", key)
 		}
-		if err := o.validateTable(in, key, columns, gen, opts); err != nil {
+		if err := o.validateTable(in, settings, table, opts); err != nil {
 			return fmt.Errorf("table %q: %w", key, err)
 		}
+		if opts.includes("constants") {
+			if err := constGen.AddTable(o.configDir, s, settings, table); err != nil {
+				return fmt.Errorf("table %q constants: %w", key, err)
+			}
+		}
 	}
-	if o.shouldRun("crud", opts) {
+	if opts.includes("crud") {
 		for i, q := range s.CustomQueries {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -246,23 +83,23 @@ func (o *Orchestrator) validateSchema(ctx context.Context, in *schemaInput, chec
 				return fmt.Errorf("custom_queries[%d] %q: %w", i, q.Name, err)
 			}
 			name := "custom_" + strings.ToLower(q.Name) + "_gen.sql"
-			in.customPaths = append(in.customPaths, filepath.Join(o.resolvePath(dir), name))
+			in.queries = append(in.queries, queryInput{custom: &q, path: filepath.Join(o.resolvePath(dir), name)})
 		}
 	}
 	return nil
 }
 
-func (o *Orchestrator) validateTable(in *schemaInput, key string, columns []string, gen *crud.Generator, opts GenerateOpts) error {
-	s := in.schema
+func (o *Orchestrator) validateTable(in *schemaInput, settings config.TableSettings, table *catalog.Table, opts GenerateOpts) error {
+	s, key := in.schema, settings.Key
 	t := s.Tables[key]
+	columns, gen := crud.TableColumns(table), in.generator.ForTable(table)
 	if err := gen.ValidateTableColumns(t, columns); err != nil {
 		return err
 	}
 
-	sqlc := s.Sqlc != nil && o.shouldRun("sqlc", opts)
-	constants := t.Constants != nil || (s.Defaults != nil && s.Defaults.Constants != nil && s.Defaults.Constants.IncludeColumnNames)
-	methods := t.Crud != nil && len(t.Crud.Methods) > 0 && o.shouldRun("crud", opts)
-	queries := s.ResolveQueriesDir(key)
+	sqlc := s.Sqlc != nil && opts.includes("sqlc")
+	methods := t.Crud != nil && len(t.Crud.Methods) > 0 && opts.includes("crud")
+	queries := settings.QueriesDir
 	if methods {
 		if err := o.checkDirectory("queries_dir", queries); err != nil {
 			return err
@@ -271,9 +108,8 @@ func (o *Orchestrator) validateTable(in *schemaInput, key string, columns []stri
 		// A sqlc input can also be an individual file or a glob.
 		return errors.New("queries_dir is required")
 	}
-	if sqlc || (constants && o.shouldRun("constants", opts)) {
-		out := cmp.Or(t.OutputDir, s.ResolveOutputDir(config.ParseTableKey(key).GoName()))
-		if err := o.checkDirectory("output_dir", out); err != nil {
+	if sqlc || (settings.Constants && opts.includes("constants")) {
+		if err := o.checkDirectory("output_dir", settings.OutputDir); err != nil {
 			return err
 		}
 	}
@@ -282,12 +118,17 @@ func (o *Orchestrator) validateTable(in *schemaInput, key string, columns []stri
 		if s.Defaults != nil {
 			defaults = s.Defaults.Crud
 		}
-		in.crudPaths[key] = filepath.Join(o.resolvePath(queries), config.ParseTableKey(key).GoName()+"_gen.sql")
-		if err := gen.ValidateMethods(key, in.catalog.FindTable(key).Schema, t, defaults, columns); err != nil {
+		path := filepath.Join(o.resolvePath(queries), config.ParseTableKey(key).GoName()+"_gen.sql")
+		prepared, err := gen.PrepareMethods(key, table.Schema, t, defaults, columns)
+		if err != nil {
 			return err
 		}
-		if _, enabled := t.Crud.Methods["batch_create"]; enabled && sqlc {
-			if err := o.validateBatchCreate(s, key, columns, gen, defaults); err != nil {
+		in.queries = append(in.queries, queryInput{table: key, path: path, methods: prepared})
+		for _, method := range prepared {
+			if !sqlc || method.Key != "batch_create" {
+				continue
+			}
+			if err := o.validateBatchCreate(s, key, method, gen); err != nil {
 				return fmt.Errorf("crud.methods.batch_create: %w", err)
 			}
 		}
@@ -295,17 +136,13 @@ func (o *Orchestrator) validateTable(in *schemaInput, key string, columns []stri
 	return nil
 }
 
-func (o *Orchestrator) validateBatchCreate(s *config.SchemaConfig, key string, columns []string, gen *crud.Generator, defaults *config.CrudDefaultsConfig) error {
+func (o *Orchestrator) validateBatchCreate(s *config.SchemaConfig, key string, method crud.Method, gen *crud.Generator) error {
 	driverErr := sqlcgen.CheckBatchDriver(s)
 	if driverErr == nil || o.crudTemplateDir() == "" {
 		return driverErr
 	}
-	// A custom template may implement a batch insert with :exec. Render
-	// only that method to check its actual annotation before any writes.
-	t := s.Tables[key]
-	t.Crud = &config.TableCrudConfig{Methods: map[string]*config.MethodConfig{"batch_create": t.Crud.Methods["batch_create"]}}
-	parts := config.ParseTableKey(key)
-	data, err := gen.GenerateTable(parts.SQLTableName(), parts.GoName(), t, defaults, columns, make(naming.Scope))
+	// A custom template may implement a batch insert with :exec.
+	data, err := gen.RenderMethods(key, []crud.Method{method}, make(naming.Scope))
 	if err != nil {
 		return err
 	}

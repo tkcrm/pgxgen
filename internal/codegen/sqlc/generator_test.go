@@ -229,3 +229,29 @@ func TestSQLCSnapshotDoesNotAliasActiveConfig(t *testing.T) {
 	require.NoError(t, g.RunContext(t.Context(), schema))
 	require.FileExists(t, filepath.Join(root, "store", "list.sql.go"))
 }
+
+func TestSharedPackageWorkerInvocations(t *testing.T) {
+	root, schema := sqlcProject(t, "id")
+	schema.Tables["orders"] = config.TableConfig{QueriesDir: "sales"}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "schema.sql"), []byte("CREATE TABLE users (id INTEGER PRIMARY KEY); CREATE TABLE orders (id INTEGER PRIMARY KEY);"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "sales"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "sales", "orders.sql"), []byte("-- name: ListOrders :many\nSELECT * FROM orders;"), 0o600))
+
+	g := NewGenerator(logger.New(), root)
+	invoke := g.invoke
+	calls := 0
+	g.invoke = func(ctx context.Context, path string) error {
+		calls++
+		return invoke(ctx, path)
+	}
+	prepared, err := Prepare(root, schema, false)
+	require.NoError(t, err)
+	require.Len(t, prepared.cfg.SQL, 1)
+	require.Len(t, prepared.cfg.SQL[0].Queries, 2)
+	require.Zero(t, calls)
+	files, err := g.Render(t.Context(), prepared, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, calls)
+	require.NotEmpty(t, files)
+	require.NoDirExists(t, filepath.Join(root, "store"))
+}

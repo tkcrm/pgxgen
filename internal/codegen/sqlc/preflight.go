@@ -7,39 +7,40 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/engine"
 )
 
-// PreparedConfig is built before any schema writes files. Query compilation
-// still waits until the generated SQL is available on disk.
+// PreparedConfig groups packages before compilation. SelectQueries freezes
+// their inputs once all schemas have registered their SQL outputs.
 type PreparedConfig struct {
-	cfg    *sqlcConfig
-	schema *config.SchemaConfig
+	cfg          *sqlcConfig
+	schema       *config.SchemaConfig
+	sourceTables map[string]config.TableSettings
 }
 
 // Prepare checks package grouping and resolves imports for a full run.
 func Prepare(configDir string, s *config.SchemaConfig, dryRun bool) (*PreparedConfig, error) {
-	if dryRun {
-		// Group destinations without requiring a Go module for the preview.
-		dir, err := filepath.Abs(configDir)
-		if err != nil {
-			return nil, err
-		}
-		entries, err := buildEntries(dir, s)
-		if err != nil {
-			return nil, err
-		}
-		return &PreparedConfig{cfg: &sqlcConfig{SQL: entries}, schema: s}, nil
-	}
-	cfg, err := buildSQLCConfig(configDir, s)
+	return PrepareTables(configDir, s, s.ResolvedTables(), dryRun)
+}
+
+// PrepareTables accepts the same table settings used by the other generators.
+// A preview groups packages without resolving module imports.
+func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.TableSettings, dryRun bool) (*PreparedConfig, error) {
+	cfg, err := buildConfig(configDir, s, tables, dryRun)
 	if err != nil {
 		return nil, err
 	}
-	return &PreparedConfig{cfg: cfg, schema: s}, nil
+	owners := make(map[string]config.TableSettings)
+	for _, table := range tables {
+		source := relFromPgxgenDir(table.QueriesDir)
+		if _, ok := owners[source]; !ok {
+			owners[source] = table
+		}
+	}
+	return &PreparedConfig{cfg: cfg, schema: s, sourceTables: owners}, nil
 }
 
 // Output describes a grouped sqlc package before query compilation.
@@ -67,40 +68,6 @@ func (p *PreparedConfig) Outputs(configDir string) []Output {
 	return outputs
 }
 
-// CheckQuerySource accepts handwritten SQL as well as files produced before
-// this schema's sqlc invocation. A glob can select a file or a directory.
-func CheckQuerySource(configDir, source string, planned map[string]bool) error {
-	patterns, err := queryPatterns(resolveDir(configDir, source))
-	if err != nil {
-		return err
-	}
-	for _, pattern := range patterns {
-		if planned[pattern.physical] {
-			return nil
-		}
-		if !strings.ContainsAny(pattern.physical, "*?[]") {
-			continue
-		}
-		for path := range planned {
-			match, err := pattern.matches(path, path)
-			if err != nil {
-				return err
-			}
-			if match {
-				return nil
-			}
-		}
-	}
-	files, err := QueryFiles(configDir, source)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if len(files) > 0 {
-		return nil
-	}
-	return fmt.Errorf("no SQL queries found or planned for %q", source)
-}
-
 // CheckBatchDriver uses the same sqlc defaults as the Go package builder.
 // An omitted sql_package selects database/sql, independently of models.
 func CheckBatchDriver(schema *config.SchemaConfig) error {
@@ -125,17 +92,18 @@ func (p *PreparedConfig) SelectQueries(ctx context.Context, configDir string, pl
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			table := p.sourceTables[source]
 			files, err := planned.files(dir, queryPaths{source})
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+				return fmt.Errorf("table %q (%q): %w", table.Key, table.QueriesDir, err)
 			}
 			if len(files) == 0 {
 				matches, err := removed.match(resolveDir(dir, source), false)
 				if err != nil {
-					return err
+					return fmt.Errorf("table %q (%q): %w", table.Key, table.QueriesDir, err)
 				}
 				if len(matches) == 0 {
-					return fmt.Errorf("no SQL queries found or planned for %q", source)
+					return fmt.Errorf("table %q: no SQL queries found or planned for %q", table.Key, table.QueriesDir)
 				}
 			}
 			for _, file := range files {
@@ -157,7 +125,18 @@ func (p *PreparedConfig) SelectQueries(ctx context.Context, configDir string, pl
 					}
 					continue
 				}
-				if _, generated := planned[dest]; !generated {
+				if _, generated := planned[dest]; generated {
+					// An empty template leaves existing SQL untouched. Remember
+					// which inputs depend entirely on this run's rendered SQL.
+					if _, err := os.Stat(dest); errors.Is(err, os.ErrNotExist) {
+						if entry.plannedOnly == nil {
+							entry.plannedOnly = make(map[string]bool)
+						}
+						entry.plannedOnly[file] = true
+					} else if err != nil {
+						return err
+					}
+				} else if removed != nil {
 					info, err := os.Stat(dest)
 					if err != nil {
 						return err
@@ -172,6 +151,7 @@ func (p *PreparedConfig) SelectQueries(ctx context.Context, configDir string, pl
 		if len(entry.selected) == 0 {
 			continue
 		}
+		entry.filtered = removed != nil
 		entries = append(entries, entry)
 	}
 	p.cfg.SQL = entries

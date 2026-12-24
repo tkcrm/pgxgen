@@ -52,6 +52,10 @@ func resolveQueries(ctx context.Context, configDir string, entries []sqlcSQLEntr
 			if err != nil {
 				return err
 			}
+			query, generated := overlay[key]
+			if !generated && entry.plannedOnly[file] {
+				continue
+			}
 			if previous, found := owners[key]; found {
 				if previous != out {
 					return fmt.Errorf("query file %q has conflicting destinations %q and %q", file, previous, out)
@@ -64,7 +68,6 @@ func resolveQueries(ctx context.Context, configDir string, entries []sqlcSQLEntr
 				return err
 			}
 			unique = append(unique, rel)
-			query, generated := overlay[key]
 			data := query.Content
 			if !generated {
 				data, err = os.ReadFile(file)
@@ -86,9 +89,12 @@ func resolveQueries(ctx context.Context, configDir string, entries []sqlcSQLEntr
 				names[constant] = origin
 			}
 		}
+		if len(unique) == 0 && len(entry.plannedOnly) > 0 {
+			return fmt.Errorf("no SQL queries for %q after rendering templates", out)
+		}
 		// Use explicit paths in the snapshot when filtering stale files
 		// or deduplicating overlapping directories and globs.
-		if entry.selected != nil || len(unique) != len(files) {
+		if entry.filtered || len(unique) != len(files) {
 			entry.Queries = unique
 		}
 	}

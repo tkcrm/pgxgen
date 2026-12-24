@@ -9,9 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/tkcrm/pgxgen/internal/codegen/constants"
-	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
+	sqlcgen "github.com/tkcrm/pgxgen/internal/codegen/sqlc"
 )
 
 type existingOutput struct {
@@ -23,7 +22,6 @@ type existingOutput struct {
 // package also owns its directory because it emits a variable set of Go files.
 type outputRegistry struct {
 	existing     map[int64][]existingOutput
-	queryDirs    map[string]naming.Scope
 	files, dirs  map[string]string
 	packages     map[string]string
 	models, sqlc map[string]string
@@ -31,13 +29,12 @@ type outputRegistry struct {
 
 func newOutputRegistry() *outputRegistry {
 	return &outputRegistry{
-		existing:  make(map[int64][]existingOutput),
-		queryDirs: make(map[string]naming.Scope),
-		files:     make(map[string]string),
-		dirs:      make(map[string]string),
-		packages:  make(map[string]string),
-		models:    make(map[string]string),
-		sqlc:      make(map[string]string),
+		existing: make(map[int64][]existingOutput),
+		files:    make(map[string]string),
+		dirs:     make(map[string]string),
+		packages: make(map[string]string),
+		models:   make(map[string]string),
+		sqlc:     make(map[string]string),
 	}
 }
 
@@ -103,30 +100,19 @@ func (r *outputRegistry) checkAlias(dest string, info os.FileInfo, owner string)
 	return nil
 }
 
-func (r *outputRegistry) queries(input *schemaInput, origin string, planned map[string]bool) error {
-	input.queryScopes = make(map[string]naming.Scope)
-	add := func(path, owner string) error {
-		dest, err := r.file(path, origin+" "+owner)
+func (r *outputRegistry) queries(input *schemaInput, origin string, planned sqlcgen.QueryOverlay) error {
+	for i := range input.queries {
+		q := &input.queries[i]
+		owner := fmt.Sprintf("crud table %q", q.table)
+		if q.custom != nil {
+			owner = fmt.Sprintf("custom query %q", q.custom.Name)
+		}
+		dest, err := r.file(q.path, origin+" "+owner)
 		if err != nil {
 			return err
 		}
-		dir := filepath.Dir(dest)
-		planned[dest], planned[dir] = true, true
-		if r.queryDirs[dir] == nil {
-			r.queryDirs[dir] = make(naming.Scope)
-		}
-		input.queryScopes[path] = r.queryDirs[dir]
-		return nil
-	}
-	for _, key := range slices.Sorted(maps.Keys(input.crudPaths)) {
-		if err := add(input.crudPaths[key], fmt.Sprintf("crud table %q", key)); err != nil {
-			return err
-		}
-	}
-	for i, path := range input.customPaths {
-		if err := add(path, fmt.Sprintf("custom query %q", input.schema.CustomQueries[i].Name)); err != nil {
-			return err
-		}
+		q.dest = dest
+		planned[dest] = sqlcgen.File{Path: q.path}
 	}
 	return nil
 }
@@ -210,10 +196,4 @@ func (r *outputRegistry) goPackage(path, owner, name string, sqlc bool) error {
 	}
 	r.packages[dir] = name
 	return nil
-}
-
-type generationPlan struct {
-	inputs    []*schemaInput
-	constants []constants.File
-	cleanup   *cleanupPlan
 }

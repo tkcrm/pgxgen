@@ -23,9 +23,21 @@ func (g *Generator) ValidateTableColumns(t config.TableConfig, columns []string)
 	return nil
 }
 
+// Method is the resolved input to a single CRUD template.
+type Method struct {
+	Key, Template string
+	Data          *TemplateData
+}
+
 // ValidateMethods checks effective settings before rendering templates.
-// Reuse template data construction for method support and placeholder checks.
 func (g *Generator) ValidateMethods(key, schema string, table config.TableConfig, defaults *config.CrudDefaultsConfig, columns []string) error {
+	_, err := g.PrepareMethods(key, schema, table, defaults, columns)
+	return err
+}
+
+// PrepareMethods builds and validates the exact data rendering will use.
+func (g *Generator) PrepareMethods(key, schema string, table config.TableConfig, defaults *config.CrudDefaultsConfig, columns []string) ([]Method, error) {
+	var methods []Method
 	parts := config.ParseTableKey(key)
 	names := make(naming.Scope)
 	refs := identifiers{dialect: g.eng.Name(), columns: columns, table: config.TableKeyParts{Schema: schema, Table: parts.Table}}
@@ -35,35 +47,36 @@ func (g *Generator) ValidateMethods(key, schema string, table config.TableConfig
 			m = &config.MethodConfig{}
 		}
 		if err := refs.validateColumns(m); err != nil {
-			return fmt.Errorf("crud.methods.%s.%w", name, err)
+			return nil, fmt.Errorf("crud.methods.%s.%w", name, err)
 		}
-		data, _, err := g.buildTemplateData(parts.SQLTableName(), parts.GoName(), name, m, table, defaults, columns)
+		data, tmpl, err := g.buildTemplateData(parts.SQLTableName(), parts.GoName(), name, m, table, defaults, columns)
 		if err != nil {
-			return fmt.Errorf("crud.methods.%s: %w", name, err)
+			return nil, fmt.Errorf("crud.methods.%s: %w", name, err)
 		}
 		if len(data.Columns) == 0 && (name == "update" || name == "batch_create") {
 			_, custom, err := g.customTemplate(name)
 			if err != nil {
-				return fmt.Errorf("crud.methods.%s: %w", name, err)
+				return nil, fmt.Errorf("crud.methods.%s: %w", name, err)
 			}
 			if !custom {
 				if name == "batch_create" {
-					return errors.New("crud.methods.batch_create: no columns remain after skip_columns and column_values")
+					return nil, errors.New("crud.methods.batch_create: no columns remain after skip_columns and column_values")
 				}
-				return errors.New("crud.methods.update.skip_columns leaves an empty SET clause")
+				return nil, errors.New("crud.methods.update.skip_columns leaves an empty SET clause")
 			}
 		}
 		if data.Returning != "" {
 			// Validate the configured names before dialect-specific quoting.
 			if err := refs.validateReturning(m.Returning); err != nil {
-				return fmt.Errorf("crud.methods.%s.returning: %w", name, err)
+				return nil, fmt.Errorf("crud.methods.%s.returning: %w", name, err)
 			}
 		}
 		if err := names.Declare(data.MethodName, key+"."+name); err != nil {
-			return fmt.Errorf("crud.methods.%s.name: %w", name, err)
+			return nil, fmt.Errorf("crud.methods.%s.name: %w", name, err)
 		}
+		methods = append(methods, Method{Key: name, Template: tmpl, Data: data})
 	}
-	return nil
+	return methods, nil
 }
 
 func (r identifiers) validateColumns(m *config.MethodConfig) error {

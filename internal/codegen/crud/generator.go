@@ -108,7 +108,7 @@ func (g *Generator) GenerateTable(
 	// Sort method keys for deterministic output
 	methodKeys := slices.Sorted(maps.Keys(tableConfig.Crud.Methods))
 
-	var buf bytes.Buffer
+	var methods []Method
 	for _, methodName := range methodKeys {
 		methodCfg := tableConfig.Crud.Methods[methodName]
 		if methodCfg == nil {
@@ -122,6 +122,17 @@ func (g *Generator) GenerateTable(
 			return nil, fmt.Errorf("build template data for %s.%s: %w", sqlTableName, methodName, err)
 		}
 
+		methods = append(methods, Method{Key: methodName, Template: templateName, Data: data})
+	}
+	return g.RenderMethods(sqlTableName, methods, names)
+}
+
+// RenderMethods executes the templates without repeating any table lookups
+// or resolving filters and placeholders a second time.
+func (g *Generator) RenderMethods(sqlTableName string, methods []Method, names naming.Scope) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, method := range methods {
+		methodName, templateName, data := method.Key, method.Template, method.Data
 		if err := names.Declare(data.MethodName, sqlTableName+"."+methodName); err != nil {
 			return nil, err
 		}
@@ -488,7 +499,11 @@ func (id identifiers) withPrimaryColumn(where map[string]config.WhereParamConfig
 // When schema-qualified, it matches only the specific schema; when bare,
 // it searches all schemas (backward-compatible behavior).
 func GetTableColumns(cat *catalog.Catalog, tableName string) []string {
-	table := cat.FindTable(tableName)
+	return TableColumns(cat.FindTable(tableName))
+}
+
+// TableColumns preserves the column spellings used in SQL.
+func TableColumns(table *catalog.Table) []string {
 	if table == nil {
 		return nil
 	}
