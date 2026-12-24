@@ -16,7 +16,7 @@ const legacyConfig = "# Preserve this comment.\r\nversion: \"1\"\r\nsqlc: [{sche
 
 func migrateFile(t *testing.T, path string) error {
 	t.Helper()
-	return cli.NewApp("test").Run(t.Context(), []string{"pgxgen", "--config", path, "migrate", "--in-place", "--sqlc-config", ""})
+	return cli.NewApp("test").Run(t.Context(), []string{"pgxgen", "--config", path, "migrate", "--in-place"})
 }
 
 func migrationFile(t *testing.T, content string) string {

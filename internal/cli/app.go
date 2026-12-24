@@ -205,13 +205,20 @@ func newMigrateCmd() *cli.Command {
 			},
 			&cli.StringFlag{
 				Name:  "sqlc-config",
-				Usage: "Path to sqlc.yaml (for extracting engine and settings)",
-				Value: "sqlc.yaml",
+				Usage: "Path to sqlc.yaml (default: optional file next to the pgxgen config)",
 			},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			pgxgenPath := cmd.String("config")
 			sqlcPath := cmd.String("sqlc-config")
+			if !cmd.IsSet("sqlc-config") {
+				sqlcPath = filepath.Join(filepath.Dir(pgxgenPath), "sqlc.yaml")
+				if _, err := os.Lstat(sqlcPath); errors.Is(err, os.ErrNotExist) {
+					sqlcPath = ""
+				}
+			} else if strings.TrimSpace(sqlcPath) == "" {
+				return errors.New("--sqlc-config requires a nonempty path")
+			}
 
 			if cmd.Bool("in-place") {
 				if err := migrateInPlace(pgxgenPath, sqlcPath, os.Rename); err != nil {

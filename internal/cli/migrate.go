@@ -22,7 +22,7 @@ func migrateInPlace(path, sqlcPath string, replace func(string, string) error) e
 	if err != nil {
 		return fmt.Errorf("read original config: %w", err)
 	}
-	converted, err := config.ConvertV1ToV2(original, sqlcPath)
+	converted, err := config.ConvertV1ToV2(original, path, sqlcPath)
 	if err != nil {
 		return err
 	}
