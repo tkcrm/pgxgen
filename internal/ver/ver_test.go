@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tkcrm/pgxgen/pkg/logger"
 )
 
 func TestReadRelease(t *testing.T) {
@@ -63,7 +64,9 @@ func TestInstallRelease(t *testing.T) {
 		}))
 		client := newReleaseClient()
 		client.client = server.Client()
-		installErr := client.installRelease(t.Context(), installDir, dirName, server.URL)
+		target, err := resolveExecutable(exe)
+		require.NoError(t, err)
+		installErr := client.installRelease(t.Context(), target, dirName, server.URL)
 
 		got, err := os.ReadFile(exe)
 		require.NoError(t, err)
@@ -101,6 +104,8 @@ func TestInstallReleaseRequiresInstallDirBeforeDownload(t *testing.T) {
 	}))
 	client := newReleaseClient()
 	client.client = server.Client()
-	err := client.installRelease(t.Context(), filepath.Join(t.TempDir(), "missing"), "pgxgen_v1.0.0", server.URL)
+	client.latestURL = server.URL
+	client.executable = func() (string, error) { return filepath.Join(t.TempDir(), "missing", "pgxgen"), nil }
+	err := client.checkAndUpdateVersion(t.Context(), logger.New(), "v0.9.0")
 	require.ErrorIs(t, err, os.ErrNotExist)
 }

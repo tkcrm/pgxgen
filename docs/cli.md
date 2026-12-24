@@ -248,7 +248,15 @@ from v1 again, use your previous toolchain. See the
 ## Version and updates
 
 Use `pgxgen version` to inspect the installed version. For Homebrew installs,
-run `brew upgrade pgxgen`. For standalone binaries, run `pgxgen update`.
+run `brew upgrade pgxgen`. The built-in updater refuses Homebrew-managed
+installations, including links to the Homebrew Cellar.
+
+For a standalone installation, run `pgxgen update`. The command prints the
+resolved path of the running executable. A renamed binary keeps its local
+name. If you launch it through a symlink, pgxgen replaces the file at the
+end of the link and keeps the link itself. It stages the new binary beside
+that file and checks the destination again before renaming it. If the
+replacement fails, the previous executable stays in place.
 
 From a source checkout on macOS or Linux, `scripts/install.sh` downloads the
 latest release using `curl`, `jq`, `gzip` and `tar`. It defaults to

@@ -9,18 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 )
-
-// A delayed write error on Close must prevent installation, too.
-func writeFile(name string, write func(io.Writer) error) error {
-	f, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	return errors.Join(write(f), f.Close())
-}
 
 type contextReader struct {
 	ctx context.Context
@@ -36,14 +26,9 @@ func (r contextReader) Read(p []byte) (int, error) {
 
 // Only copy the exact regular binary into our staging directory. No archive
 // paths, ownership, permissions or links are applied to the filesystem.
-func extractBinary(ctx context.Context, archivePath, entry, destination string, bound limits) error {
+func extractBinary(ctx context.Context, archive io.Reader, entry string, destination io.Writer, bound limits) error {
 	ctx, cancel := context.WithTimeout(ctx, bound.timeout)
 	defer cancel()
-	archive, err := os.Open(archivePath)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = archive.Close() }()
 	compressed := bufio.NewReader(contextReader{ctx, archive})
 	gz, err := gzip.NewReader(compressed)
 	if err != nil {
@@ -77,10 +62,7 @@ func extractBinary(ctx context.Context, archivePath, entry, destination string, 
 		if h.Size > bound.bytes {
 			return fmt.Errorf("binary exceeds %d bytes", bound.bytes)
 		}
-		if err := writeFile(destination, func(w io.Writer) error {
-			_, err := io.Copy(w, contextReader{ctx, tr})
-			return err
-		}); err != nil {
+		if _, err := io.Copy(destination, contextReader{ctx, tr}); err != nil {
 			return err
 		}
 		found = true

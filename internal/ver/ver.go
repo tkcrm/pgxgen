@@ -26,6 +26,8 @@ type releaseClient struct {
 	client                        *http.Client
 	latestURL                     string
 	executable                    func() (string, error)
+	rename                        func(string, string) error
+	platform, arch                string
 	metadata, archive, extraction limits
 }
 
@@ -34,6 +36,9 @@ func newReleaseClient() *releaseClient {
 		client:     &http.Client{},
 		latestURL:  "https://api.github.com/repos/tkcrm/pgxgen/releases/latest",
 		executable: os.Executable,
+		rename:     os.Rename,
+		platform:   runtime.GOOS,
+		arch:       runtime.GOARCH,
 		metadata:   limits{bytes: 4 << 20, timeout: 5 * time.Second},
 		archive:    limits{bytes: 128 << 20, timeout: 2 * time.Minute},
 		extraction: limits{bytes: 512 << 20, timeout: 30 * time.Second},
@@ -46,7 +51,18 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 }
 
 func (c *releaseClient) checkAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion string) error {
-	l.Infof("Checking for new version (current: %s)", currentVersion)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	launch, err := c.executable()
+	if err != nil {
+		return fmt.Errorf("failed to get executable path: %w", err)
+	}
+	target, err := resolveExecutable(launch)
+	if err != nil {
+		return err
+	}
+	l.Infof("Checking for new version (current: %s, executable: %s)", currentVersion, target.path)
 	var metadata bytes.Buffer
 	if err := c.fetch(ctx, c.latestURL, &metadata, c.metadata); err != nil {
 		return fmt.Errorf("failed to get latest release: %w", err)
@@ -77,21 +93,8 @@ func (c *releaseClient) checkAndUpdateVersion(ctx context.Context, l logger.Logg
 
 	l.Infof("New version available: %s -> %s, starting update", currentVersion, latestRelease.TagName)
 
-	// Get path to current executable
-	exePath, err := c.executable()
-	if err != nil {
-		return fmt.Errorf("failed to get executable path: %w", err)
-	}
-
-	// Get installation directory
-	installDir := filepath.Dir(exePath)
-
-	// Determine platform and architecture
-	platform := runtime.GOOS
-	arch := runtime.GOARCH
-
 	// Form asset name
-	dirName := fmt.Sprintf("pgxgen_v%s_%s_%s", strings.TrimPrefix(latestRelease.TagName, "v"), platform, arch)
+	dirName := fmt.Sprintf("pgxgen_v%s_%s_%s", strings.TrimPrefix(latestRelease.TagName, "v"), c.platform, c.arch)
 	assetName := dirName + ".tar.gz"
 
 	// Get download URL from release assets
@@ -110,11 +113,11 @@ func (c *releaseClient) checkAndUpdateVersion(ctx context.Context, l logger.Logg
 	l.Infof("Found asset download URL: %s", downloadURL)
 	l.Info("Downloading archive...")
 
-	if err := c.installRelease(ctx, installDir, dirName, downloadURL); err != nil {
-		return err
+	if err := c.installRelease(ctx, target, dirName, downloadURL); err != nil {
+		return fmt.Errorf("update %q: %w", target.path, err)
 	}
 
-	l.Infof("Update complete: %s -> %s", currentVersion, latestRelease.TagName)
+	l.Infof("Update complete: %s -> %s (%s)", currentVersion, latestRelease.TagName, target.path)
 	return nil
 }
 
@@ -150,35 +153,47 @@ func (c *releaseClient) fetch(ctx context.Context, url string, dst io.Writer, bo
 	return ctx.Err()
 }
 
-func (c *releaseClient) installRelease(ctx context.Context, installDir, dirName, downloadURL string) error {
-	// Stage beside the executable so the final rename stays on one filesystem.
-	tempDir, err := os.MkdirTemp(installDir, ".pgxgen-update-*")
+func (c *releaseClient) installRelease(ctx context.Context, target executableTarget, dirName, downloadURL string) error {
+	if err := target.check(); err != nil {
+		return err
+	}
+	stage, err := newUpdateStage(filepath.Dir(target.path))
 	if err != nil {
-		return fmt.Errorf("failed to create update directory in %s: %w", installDir, err)
+		return err
 	}
-	defer func() { _ = os.RemoveAll(tempDir) }()
+	defer stage.cleanup()
 
-	archivePath := filepath.Join(tempDir, "release.tar.gz")
-	err = writeFile(archivePath, func(w io.Writer) error { return c.fetch(ctx, downloadURL, w, c.archive) })
+	binaryName := releaseBinaryName(c.platform)
+	err = stage.writeFile("release.tar.gz", func(archive *os.File) error {
+		if err := c.fetch(ctx, downloadURL, archive, c.archive); err != nil {
+			return fmt.Errorf("failed to download archive: %w", err)
+		}
+		if _, err := archive.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		return stage.writeFile(binaryName, func(binary *os.File) error {
+			if err := extractBinary(ctx, archive, dirName+"/"+binaryName, binary, c.extraction); err != nil {
+				return fmt.Errorf("failed to extract tar.gz archive: %w", err)
+			}
+			if err := binary.Chmod(0o755); err != nil {
+				return fmt.Errorf("failed to make binary executable: %w", err)
+			}
+			return nil
+		})
+	})
 	if err != nil {
-		return fmt.Errorf("failed to download archive: %w", err)
+		return err
 	}
-
-	binaryName := "pgxgen"
-	if runtime.GOOS == "windows" {
-		binaryName += ".exe"
+	if err := stage.check(); err != nil {
+		return err
 	}
-	newBinaryPath := filepath.Join(tempDir, binaryName)
-	if err := extractBinary(ctx, archivePath, dirName+"/"+binaryName, newBinaryPath, c.extraction); err != nil {
-		return fmt.Errorf("failed to extract tar.gz archive: %w", err)
-	}
-	if err := os.Chmod(newBinaryPath, 0o755); err != nil {
-		return fmt.Errorf("failed to make binary executable: %w", err)
+	if err := target.check(); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.Rename(newBinaryPath, filepath.Join(installDir, binaryName)); err != nil {
+	if err := c.rename(filepath.Join(stage.dir, binaryName), target.path); err != nil {
 		return fmt.Errorf("failed to replace binary: %w", err)
 	}
 	return nil

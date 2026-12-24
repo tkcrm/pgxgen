@@ -33,14 +33,19 @@ func testReleaseName() string { return "pgxgen_v1.0.0_" + runtime.GOOS + "_" + r
 
 func archiveFixture(t *testing.T, kinds ...byte) []byte {
 	t.Helper()
+	return archiveFixtureFor(t, testReleaseName(), testBinaryName(), kinds...)
+}
+
+func archiveFixtureFor(t *testing.T, dirName, binaryName string, kinds ...byte) []byte {
+	t.Helper()
 	var body bytes.Buffer
 	gz := gzip.NewWriter(&body)
 	tw := tar.NewWriter(gz)
-	require.NoError(t, tw.WriteHeader(&tar.Header{Name: testReleaseName() + "/README.md", Size: 3}))
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: dirName + "/README.md", Size: 3}))
 	_, err := tw.Write([]byte("doc"))
 	require.NoError(t, err)
 	for _, kind := range kinds {
-		h := &tar.Header{Name: testReleaseName() + "/" + testBinaryName(), Typeflag: kind}
+		h := &tar.Header{Name: dirName + "/" + binaryName, Typeflag: kind}
 		if kind == tar.TypeReg {
 			h.Size = 3
 		}
