@@ -1,122 +1,143 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-GITHUB_REPO="tkcrm/pgxgen"
-TARGET_BINARY="pgxgen"
-INSTALL_DIR="/usr/local/bin"
+repo=tkcrm/pgxgen
+install_dir=${PGXGEN_INSTALL_DIR-/usr/local/bin}
+target="$install_dir/pgxgen"
 
-# Determine the operating system
-OS=$(uname)
-if [ "$OS" == "Darwin" ]; then
-  PLATFORM="darwin"
-elif [ "$OS" == "Linux" ]; then
-  PLATFORM="linux"
-else
-  echo "Unsupported OS: $OS"
-  exit 1
-fi
-
-# Determine the architecture
-ARCH=$(uname -m)
-case "$ARCH" in
-  x86_64)
-    ARCH="amd64"
-    ;;
-  arm64|aarch64)
-    ARCH="arm64"
-    ;;
-  *)
-    echo "Unsupported architecture: $ARCH"
-    exit 1
-    ;;
-esac
-
-echo "Detected platform: $PLATFORM, architecture: $ARCH"
-
-# Fetch the latest release information from GitHub API
-API_URL="https://api.github.com/repos/${GITHUB_REPO}/releases/latest"
-RELEASE_INFO=$(curl --silent "$API_URL")
-
-# Ensure jq is installed
-if ! command -v jq &>/dev/null; then
-  echo "Error: jq is not installed. Please install jq and try again."
-  exit 1
-fi
-
-# Find the asset matching the platform and architecture
-ASSET_NAME=$(echo "$RELEASE_INFO" | jq -r --arg platform "$PLATFORM" --arg arch "$ARCH" '
-  .assets[] | select(.name | test($platform) and test($arch)) | .name
-')
-
-if [ -z "$ASSET_NAME" ]; then
-  echo "No archive found for platform $PLATFORM and architecture $ARCH"
-  exit 1
-fi
-
-echo "Found archive: $ASSET_NAME"
-
-# Get the download URL for the asset
-ASSET_URL=$(echo "$RELEASE_INFO" | jq -r --arg asset "$ASSET_NAME" '
-  .assets[] | select(.name == $asset) | .browser_download_url
-')
-
-if [ -z "$ASSET_URL" ]; then
-  echo "Failed to obtain download URL."
-  exit 1
-fi
-
-echo "Downloading binary from $ASSET_URL"
-curl -L --silent -o "$ASSET_NAME" "$ASSET_URL"
-
-# Extract the archive
-echo "Extracting archive..."
-tar -xzf "$ASSET_NAME" || {
-  echo "Failed to extract archive."
+fail() {
+  echo "pgxgen: $*" >&2
   exit 1
 }
 
-# Remove the downloaded archive after extraction
-echo "Removing archive $ASSET_NAME..."
-rm "$ASSET_NAME"
+case "$(uname)" in
+  Darwin) platform=darwin ;;
+  Linux) platform=linux ;;
+  *) fail "unsupported operating system" ;;
+esac
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  arm64|aarch64) arch=arm64 ;;
+  *) fail "unsupported architecture" ;;
+esac
 
-# The extracted directory name matches the archive name without .tar.gz
-EXTRACTED_DIR="${ASSET_NAME%.tar.gz}"
-BINARY_PATH="${EXTRACTED_DIR}/${TARGET_BINARY}"
+command -v jq >/dev/null || fail "install jq and try again"
+[[ $install_dir == /* && -d $install_dir ]] || fail "expected an existing absolute installation directory: $install_dir"
 
-if [ ! -f "$BINARY_PATH" ]; then
-  echo "Error: Binary file $BINARY_PATH not found after extraction."
-  exit 1
+# Only staging and replacement may need elevated privileges.
+privileged=no
+if [[ ! -w $install_dir ]]; then
+  privileged=yes
+fi
+in_destination() {
+  if [[ $privileged == yes ]]; then
+    sudo "$@"
+  else
+    "$@"
+  fi
+}
+
+# Record device and inode. A pathname may be reused during an install.
+if stat -c '%d:%i' . >/dev/null 2>&1; then
+  identity() { stat -c '%d:%i' "$1"; }
+else
+  identity() { stat -f '%d:%i' "$1"; }
 fi
 
-echo "Found binary at: $BINARY_PATH"
+same_file() {
+  local current
+  [[ -n $2 && ! -L $1 ]] || return 1
+  current=$(identity "$1" 2>/dev/null) || return 1
+  [[ $current == "$2" ]]
+}
 
-# Move the binary from subdirectory to current directory
-mv "$BINARY_PATH" "$TARGET_BINARY"
+work=
+work_id=
+stage=
+stage_id=
+count=0
+reserve_file() {
+  local path=$1
+  same_file "$work" "$work_id" || fail "temporary directory changed"
+  (set -C; : > "$path") || fail "cannot create $path"
+  files[count]=$path
+  ids[count]=$(identity "$path")
+  count=$((count + 1))
+}
 
-# Remove the extracted directory
-rm -rf "$EXTRACTED_DIR"
+cleanup() {
+  local i
+  if same_file "$stage" "$stage_id"; then
+    in_destination rm -f "$stage"
+  fi
+  if same_file "$work" "$work_id"; then
+    for ((i=0; i<count; i++)); do
+      if same_file "${files[i]}" "${ids[i]}"; then
+        rm -f -- "${files[i]}"
+      fi
+    done
+    # Leave the directory in place if it contains anything else.
+    rmdir "$work" || echo "pgxgen: could not remove temporary directory $work" >&2
+  fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+# Only register paths for cleanup after mktemp returns success.
+created=$(mktemp -d "${TMPDIR:-/tmp}/pgxgen.XXXXXXXX") || fail "cannot create temporary directory"
+work=$created
+work_id=$(identity "$work")
 
-# Ensure the binary is executable
-if [ ! -x "$TARGET_BINARY" ]; then
-  echo "Error: Binary file is not executable."
-  exit 1
+download() {
+  reserve_file "$2"
+  curl --disable --fail --silent --show-error --location --globoff --proto '=https' --proto-redir '=https' \
+    --connect-timeout 15 --max-time 180 --output "$2" "$1" || fail "download failed: $1"
+}
+
+download "https://api.github.com/repos/$repo/releases/latest" "$work/release.json"
+tag=$(jq -er '.tag_name | select(type == "string" and test("^v[0-9][0-9A-Za-z.+-]*\\z"))' "$work/release.json") ||
+  fail "invalid release tag"
+directory="pgxgen_${tag}_${platform}_${arch}"
+asset="$directory.tar.gz"
+url=$(jq -er --arg name "$asset" '
+  [.assets[] | select(.name == $name)] | select(length == 1) |
+  .[0].browser_download_url | select(type == "string" and startswith("https://"))
+' "$work/release.json") || fail "expected one download for $asset"
+echo "Downloading $asset"
+archive="$work/release.tar.gz"
+download "$url" "$archive"
+# Some tar readers do not verify the gzip trailer.
+gzip -t "$archive" || fail "invalid gzip stream in $asset"
+
+# GoReleaser wraps each binary in a directory named after the archive.
+# Check for exactly one regular file, then stream only its contents. No
+# archive paths, permissions or links are applied to the filesystem.
+member="$directory/pgxgen"
+names=$(LC_ALL=C tar -tzf "$archive" "$member") || fail "cannot list $member in $asset"
+[[ $names == "$member" ]] || fail "expected one regular file at $member in $asset"
+listing=$(LC_ALL=C tar -tvzf "$archive" "$member") || fail "cannot inspect $member in $asset"
+[[ $listing == -* ]] || fail "expected one regular file at $member in $asset"
+[[ $listing == -??[xs]* ]] || fail "$member is not executable"
+reserve_file "$work/pgxgen"
+tar -xOzf "$archive" "$member" > "$work/pgxgen" || fail "cannot extract $member from $asset"
+[[ -s $work/pgxgen ]] || fail "empty binary in $asset"
+
+# Reserve a file on the destination filesystem. A failed copy or rename
+# leaves the previous executable untouched.
+created=$(in_destination mktemp "$install_dir/.pgxgen.XXXXXXXX") || fail "cannot stage $target"
+stage=$created
+stage_id=$(identity "$stage")
+in_destination install -m 0755 "$work/pgxgen" "$stage" || fail "cannot prepare $target"
+[[ -f $stage && -x $stage && -s $stage && ! -L $stage ]] || fail "invalid staged executable for $target"
+# install may have replaced the reserved inode.
+stage_id=$(identity "$stage")
+[[ ! -L $target && ( ! -e $target || -f $target ) ]] || fail "refusing to replace a link or non-file at $target"
+if ! in_destination mv -f "$stage" "$target" || ! same_file "$target" "$stage_id"; then
+  # A directory created just before mv can receive the staged file as a
+  # child. Clean up only the original inode and preserve the directory.
+  if [[ -d $target && ! -L $target ]] && same_file "$target/${stage##*/}" "$stage_id"; then
+    stage="$target/${stage##*/}"
+  fi
+  fail "cannot replace $target"
 fi
-
-# Check install directory
-if [ ! -d "$INSTALL_DIR" ]; then
-  echo "Directory $INSTALL_DIR does not exist."
-  exit 1
-fi
-
-if [ -f "$INSTALL_DIR/$TARGET_BINARY" ]; then
-  echo "Removing existing binary from $INSTALL_DIR..."
-  sudo rm "$INSTALL_DIR/$TARGET_BINARY"
-fi
-
-echo "Moving binary to $INSTALL_DIR..."
-sudo mv "$TARGET_BINARY" "$INSTALL_DIR/$TARGET_BINARY"
-
-echo "Making the binary executable..."
-sudo chmod +x "$INSTALL_DIR/$TARGET_BINARY"
-
-echo "Installation complete. You can now run $TARGET_BINARY from the terminal."
+stage_id=
+echo "Installed $target"

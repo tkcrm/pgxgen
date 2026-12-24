@@ -208,3 +208,19 @@ for API changes between versions.
 
 Use `pgxgen version` to inspect the installed version. For Homebrew installs,
 run `brew upgrade pgxgen`. For standalone binaries, run `pgxgen update`.
+
+From a source checkout on macOS or Linux, `scripts/install.sh` downloads the
+latest release using `curl`, `jq`, `gzip` and `tar`. It defaults to
+`/usr/local/bin`.
+Set `PGXGEN_INSTALL_DIR` to an existing absolute directory you can write to
+for a local installation without `sudo`.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+PGXGEN_INSTALL_DIR="$HOME/.local/bin" bash scripts/install.sh
+"$HOME/.local/bin/pgxgen" version
+```
+
+The installer stages the executable in the destination directory, then
+renames it into place. It refuses to replace a symlink. A failed download,
+extraction or replacement leaves your previous executable in place.
