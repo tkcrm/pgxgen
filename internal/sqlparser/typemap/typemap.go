@@ -3,8 +3,8 @@ package typemap
 import (
 	"cmp"
 	"fmt"
-	"strings"
 
+	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 )
 
@@ -39,7 +39,7 @@ func (o Options) enumType(enum *catalog.Enum, notNull bool) string {
 	name := o.EnumNames[enum]
 	if name == "" {
 		schema := cmp.Or(o.DefaultSchema, "public")
-		name = structName(enumGoName(enum, schema))
+		name = naming.Identifier(naming.Qualified(enum.Name, enum.Schema, schema))
 	}
 	if !notNull {
 		return "Null" + name
@@ -65,17 +65,4 @@ func parseDriver(pkg string) sqlDriver {
 	default:
 		return driverDatabaseSQL
 	}
-}
-
-// structName converts a SQL name to a Go exported name (CamelCase).
-func structName(name string) string {
-	var out strings.Builder
-	for p := range strings.SplitSeq(name, "_") {
-		if p == "" {
-			continue
-		}
-		out.WriteString(strings.ToUpper(p[:1]))
-		out.WriteString(p[1:])
-	}
-	return out.String()
 }

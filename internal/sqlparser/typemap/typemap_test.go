@@ -35,25 +35,6 @@ func TestNewTypeMapper(t *testing.T) {
 	}
 }
 
-func TestStructName(t *testing.T) {
-	tests := []struct {
-		input, want string
-	}{
-		{"user_status", "UserStatus"},
-		{"id", "Id"},
-		{"created_at", "CreatedAt"},
-		{"book_type", "BookType"},
-		{"a_b_c", "ABC"},
-	}
-
-	for _, tt := range tests {
-		got := structName(tt.input)
-		if got != tt.want {
-			t.Errorf("structName(%q) = %q, want %q", tt.input, got, tt.want)
-		}
-	}
-}
-
 func TestParseDriver(t *testing.T) {
 	tests := []struct {
 		pkg  string

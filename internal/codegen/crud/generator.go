@@ -10,7 +10,7 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/gobeam/stringy"
+	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/engine"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
@@ -39,23 +39,25 @@ type TemplateData struct {
 
 // Generator generates CRUD SQL files from config and catalog.
 type Generator struct {
-	eng engine.Engine
+	eng     engine.Engine
+	renames naming.Renames
 }
 
 // New creates a new CRUD generator for the given engine.
-func New(eng engine.Engine) *Generator {
-	return &Generator{eng: eng}
+func New(eng engine.Engine, renames naming.Renames) *Generator {
+	return &Generator{eng: eng, renames: renames}
 }
 
 // GenerateTable generates all CRUD SQL for a single table.
 // sqlTableName is the schema-qualified name used in SQL (e.g. "shop.orders"),
-// bareTableName is the plain name used for Go identifiers (e.g. "orders").
+// goTableName includes the schema prefix for qualified keys (e.g. "shop_orders").
 func (g *Generator) GenerateTable(
 	sqlTableName string,
-	bareTableName string,
+	goTableName string,
 	tableConfig config.TableConfig,
 	defaultCrud *config.CrudDefaultsConfig,
 	columns []string,
+	names naming.Scope,
 ) ([]byte, error) {
 	if tableConfig.Crud == nil || tableConfig.Crud.Methods == nil {
 		return nil, nil
@@ -65,7 +67,6 @@ func (g *Generator) GenerateTable(
 	methodKeys := slices.Sorted(maps.Keys(tableConfig.Crud.Methods))
 
 	var buf bytes.Buffer
-
 	for _, methodName := range methodKeys {
 		methodCfg := tableConfig.Crud.Methods[methodName]
 		if methodCfg == nil {
@@ -73,12 +74,15 @@ func (g *Generator) GenerateTable(
 		}
 
 		data, templateName, err := g.buildTemplateData(
-			sqlTableName, bareTableName, methodName, methodCfg, tableConfig, defaultCrud, columns,
+			sqlTableName, goTableName, methodName, methodCfg, tableConfig, defaultCrud, columns,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("build template data for %s.%s: %w", sqlTableName, methodName, err)
 		}
 
+		if err := names.Declare(data.MethodName, sqlTableName+"."+methodName); err != nil {
+			return nil, err
+		}
 		rendered, err := g.renderTemplate(templateName, data)
 		if err != nil {
 			return nil, fmt.Errorf("render template %s for %s.%s: %w", templateName, sqlTableName, methodName, err)
@@ -97,7 +101,7 @@ func (g *Generator) GenerateTable(
 }
 
 func (g *Generator) buildTemplateData(
-	sqlTableName, bareTableName, methodName string,
+	sqlTableName, goTableName, methodName string,
 	methodCfg *config.MethodConfig,
 	tableConfig config.TableConfig,
 	defaultCrud *config.CrudDefaultsConfig,
@@ -108,10 +112,10 @@ func (g *Generator) buildTemplateData(
 		PrimaryColumn: tableConfig.PrimaryColumn,
 	}
 
-	// Resolve method name using bare table name (no schema prefix in Go identifiers)
+	// Explicit method names take precedence over generated names.
 	data.MethodName = methodCfg.Name
 	if data.MethodName == "" {
-		data.MethodName = g.defaultMethodName(methodName, bareTableName, defaultCrud)
+		data.MethodName = g.defaultMethodName(methodName, goTableName, defaultCrud)
 	}
 
 	// Soft delete
@@ -239,23 +243,14 @@ func (g *Generator) renderTemplate(name string, data *TemplateData) ([]byte, err
 }
 
 func (g *Generator) defaultMethodName(method, tableName string, defaultCrud *config.CrudDefaultsConfig) string {
-	excludeTableName := defaultCrud != nil && defaultCrud.ExcludeTableName
-
-	var methodName string
-	if excludeTableName {
-		methodName = method
-	} else {
-		methodName = fmt.Sprintf("%s %s", method, tableName)
+	verb := naming.Identifier(method)
+	if defaultCrud != nil && defaultCrud.ExcludeTableName {
+		return verb
 	}
-
-	methodName = stringy.New(methodName).CamelCase().UcFirst()
-
-	// Singularize for non-collection methods
-	if !slices.Contains([]string{"find", "total"}, method) {
-		methodName = strings.TrimSuffix(methodName, "s")
+	if method != "find" && method != "total" {
+		tableName = naming.Singular(tableName)
 	}
-
-	return methodName
+	return verb + g.renames.Resolve(tableName)
 }
 
 func (g *Generator) buildColumns(columns []string, columnValues map[string]string, paramIndex *int) []ColumnData {

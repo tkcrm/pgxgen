@@ -8,6 +8,7 @@ import (
 	sqlcpkg "github.com/sqlc-dev/sqlc/pkg/cli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/engine"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
@@ -18,13 +19,13 @@ func newTestGenerator(t *testing.T, engineName string) *Generator {
 	t.Helper()
 	eng, err := engine.New(engineName)
 	require.NoError(t, err)
-	return New(eng)
+	return New(eng, nil)
 }
 
 func generateTable(t *testing.T, engineName, tableName string, tableConfig config.TableConfig, defaultCrud *config.CrudDefaultsConfig, columns []string) string {
 	t.Helper()
 	gen := newTestGenerator(t, engineName)
-	result, err := gen.GenerateTable(tableName, tableName, tableConfig, defaultCrud, columns)
+	result, err := gen.GenerateTable(tableName, tableName, tableConfig, defaultCrud, columns, make(naming.Scope))
 	require.NoError(t, err)
 	return string(result)
 }
@@ -105,7 +106,7 @@ func TestGenerateTable_SingleTrailingNewline(t *testing.T) {
 			}
 
 			gen := newTestGenerator(t, "postgresql")
-			data, err := gen.GenerateTable("users", "users", tableConfig, nil, testColumns)
+			data, err := gen.GenerateTable("users", "users", tableConfig, nil, testColumns, make(naming.Scope))
 			require.NoError(t, err)
 			require.NotEmpty(t, data)
 
@@ -125,7 +126,7 @@ func TestBatchCreate_UnsupportedSQLite(t *testing.T) {
 	}
 
 	gen := newTestGenerator(t, "sqlite")
-	_, err := gen.GenerateTable("users", "users", tableConfig, nil, testColumns)
+	_, err := gen.GenerateTable("users", "users", tableConfig, nil, testColumns, make(naming.Scope))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "batch_create is not supported for SQLite")
 }
@@ -204,7 +205,7 @@ func TestSchemaQualifiedTableName(t *testing.T) {
 
 	gen := newTestGenerator(t, "postgresql")
 	// sqlTableName is schema-qualified, goName is schema-prefixed for Go identifiers
-	result, err := gen.GenerateTable("shop.orders", "shop_orders", tableConfig, nil, testColumns)
+	result, err := gen.GenerateTable("shop.orders", "shop_orders", tableConfig, nil, testColumns, make(naming.Scope))
 	require.NoError(t, err)
 	sql := string(result)
 
@@ -411,4 +412,38 @@ func TestBatchCreate_SqlcIntegration(t *testing.T) {
 			assert.NotEmpty(t, entries, "sqlc should generate output files")
 		})
 	}
+}
+
+func TestDefaultMethodNames(t *testing.T) {
+	g := newTestGenerator(t, "postgresql")
+	g.renames = map[string]string{"account": "Customer"}
+	for _, tc := range []struct{ method, table, want string }{
+		{"get", "categories", "GetCategory"},
+		{"batch_create", "people", "BatchCreatePerson"},
+		{"update", "shop_orders", "UpdateShopOrder"},
+		{"get", "user_id_tokens", "GetUserIDToken"},
+		{"get", "accounts", "GetCustomer"},
+		{"delete", "campus", "DeleteCampus"},
+		{"find", "categories", "FindCategories"},
+		{"total", "audit_ids", "TotalAuditIds"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			require.Equal(t, tc.want, g.defaultMethodName(tc.method, tc.table, nil))
+		})
+	}
+}
+
+func TestCRUDMethodNameOverrides(t *testing.T) {
+	g := newTestGenerator(t, "postgresql")
+	cfg := config.TableConfig{Crud: &config.TableCrudConfig{Methods: map[string]*config.MethodConfig{
+		"exists": {}, "get": {Name: "LoadByID"},
+	}}}
+	defaults := &config.CrudDefaultsConfig{ExcludeTableName: true}
+	sql, err := g.GenerateTable("categories", "categories", cfg, defaults, testColumns, make(naming.Scope))
+	require.NoError(t, err)
+	require.Contains(t, string(sql), "-- name: Exists ")
+	require.Contains(t, string(sql), "-- name: LoadByID ")
+	cfg.Crud.Methods["get"].Name = "Exists"
+	_, err = g.GenerateTable("categories", "categories", cfg, defaults, testColumns, make(naming.Scope))
+	require.ErrorContains(t, err, "conflicts")
 }

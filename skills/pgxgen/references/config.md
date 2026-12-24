@@ -128,7 +128,7 @@ defaults:
         column_values: { created_at: "now()" }
 
   constants:
-    include_column_names: true # Generate column name constants
+    include_column_names: true # Generate ColumnUsersID and UsersColumns() alongside TableUsers
 ```
 
 Use `queries_dir_prefix` + `output_dir_prefix` (Pattern A) OR `queries_dir` + `output_dir` (Pattern B). Do not mix.

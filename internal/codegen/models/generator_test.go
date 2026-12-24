@@ -92,32 +92,6 @@ func render(t *testing.T, cfg *config.ModelsConfig, cat *catalog.Catalog, sqlcOv
 	return string(code)
 }
 
-// --- toCamelCase ---
-
-func TestToCamelCase(t *testing.T) {
-	tests := map[string]string{
-		"id":           "ID",
-		"user_id":      "UserID",
-		"note_id":      "NoteID",
-		"created_at":   "CreatedAt",
-		"full_name":    "FullName",
-		"website_url":  "WebsiteUrl",
-		"http_status":  "HttpStatus",
-		"is_active":    "IsActive",
-		"uuid":         "Uuid",
-		"json_data":    "JsonData",
-		"html_body":    "HtmlBody",
-		"api_key":      "ApiKey",
-		"workspace_id": "WorkspaceID",
-		"todo_status":  "TodoStatus",
-	}
-	for input, expected := range tests {
-		t.Run(input, func(t *testing.T) {
-			assert.Equal(t, expected, toCamelCase(input))
-		})
-	}
-}
-
 // --- Struct output ---
 
 func TestSingularTableNames(t *testing.T) {
@@ -501,35 +475,6 @@ func TestSkipNonExistentTable(t *testing.T) {
 	assert.Contains(t, output, "type PriorityLevel string")
 }
 
-func TestSharedModelIdentifiers(t *testing.T) {
-	defaults := &config.SqlcDefaultsConfig{}
-	overrides := &config.SqlcOverridesConfig{Rename: map[string]string{"sku": "SKU"}}
-	for _, tt := range []struct{ column, field string }{
-		{"role_ids", "RoleIds"},
-		{"user_id", "UserID"},
-		{"sku", "SKU"},
-		{"shop.name", "ShopName"},
-		{"42_items", "_42Items"},
-		{"étiquette", "Étiquette"},
-	} {
-		t.Run(tt.column, func(t *testing.T) {
-			assert.Equal(t, tt.field, modelIdentifier(tt.column, overrides, defaults))
-		})
-	}
-	assert.Equal(t, "RoleIDs", modelIdentifier("role_ids", nil, nil))
-}
-
-func TestSharedModelSingularNames(t *testing.T) {
-	for _, tt := range []struct{ table, name string }{
-		{"campus", "campus"}, {"meta", "meta"}, {"metadata", "metadata"},
-		{"calories", "calorie"}, {"waves", "wave"}, {"orders", "order"},
-	} {
-		t.Run(tt.table, func(t *testing.T) {
-			assert.Equal(t, tt.name, singularTableName(tt.table))
-		})
-	}
-}
-
 func TestSharedModelHandwrittenNullableEnum(t *testing.T) {
 	cfg := &config.ModelsConfig{PackageName: "models", CustomTypes: []string{"NullTodoStatus"}}
 	out := render(t, cfg, newTestCatalog(), nil, &config.SqlcDefaultsConfig{})
@@ -539,4 +484,43 @@ func TestSharedModelHandwrittenNullableEnum(t *testing.T) {
 
 func TestSharedModelOverrideModifiers(t *testing.T) {
 	assert.Equal(t, "[]*Code", extractGoType(map[string]any{"type": "Code", "pointer": true, "slice": true}))
+}
+
+func TestConsistentIdentifiers(t *testing.T) {
+	cat := newTestCatalog()
+	cat.Schemas[0].Tables[0].Columns = []*catalog.Column{
+		{Name: "role_ids", Type: "TEXT"}, {Name: "identity", Type: "TEXT"}, {Name: "token_identifier", Type: "TEXT"}, {Name: "user_id", Type: "TEXT"},
+	}
+	cat.Schemas[0].Enums[0].Values = []string{"role_ids", "identity", "user_id"}
+	for _, defaults := range []*config.SqlcDefaultsConfig{nil, {}} {
+		src := render(t, &config.ModelsConfig{PackageName: "models"}, cat, nil, defaults)
+		for _, name := range []string{"RoleIds", "Identity", "UserID"} {
+			require.Contains(t, src, "\t"+name+" ")
+			require.Contains(t, src, "TodoStatus"+name+" TodoStatus")
+		}
+		require.Contains(t, src, "\tTokenIdentifier ")
+	}
+}
+
+func TestModelNameConflicts(t *testing.T) {
+	mapper, err := typemap.NewTypeMapper("sqlite")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name     string
+		conflict string
+		mutate   func(*catalog.Schema)
+	}{
+		{"field", "UserID", func(s *catalog.Schema) {
+			s.Tables[0].Columns = append(s.Tables[0].Columns, &catalog.Column{Name: "user-id", Type: "INTEGER"})
+		}},
+		{"table and view", "Todo", func(s *catalog.Schema) { s.Views[0].Name = "todo" }},
+		{"enum value", "TodoStatusPending", func(s *catalog.Schema) { s.Enums[0].Values = append(s.Enums[0].Values, "Pending") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cat := newTestCatalog()
+			tc.mutate(cat.Schemas[0])
+			_, err := renderModels(&config.ModelsConfig{PackageName: "models"}, cat, mapper, typemap.Options{}, nil, nil)
+			require.ErrorContains(t, err, tc.conflict)
+		})
+	}
 }

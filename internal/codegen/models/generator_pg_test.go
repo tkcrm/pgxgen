@@ -326,26 +326,6 @@ func TestPg_ImportsContainOrb(t *testing.T) {
 	assert.Contains(t, output, `"github.com/paulmach/orb"`)
 }
 
-// --- sqlcGoName ---
-
-func TestSqlcGoName(t *testing.T) {
-	tests := []struct {
-		name, schema, defaultSchema, want string
-	}{
-		{"users", "public", "public", "users"},
-		{"users", "", "public", "users"},
-		{"orders", "shop", "public", "shop_orders"},
-		{"items", "main", "main", "items"},
-		{"items", "other", "main", "other_items"},
-	}
-	for _, tt := range tests {
-		got := sqlcGoName(tt.name, tt.schema, tt.defaultSchema)
-		if got != tt.want {
-			t.Errorf("sqlcGoName(%q, %q, %q) = %q, want %q", tt.name, tt.schema, tt.defaultSchema, got, tt.want)
-		}
-	}
-}
-
 // --- Multi-schema model generation ---
 
 func TestPg_MultiSchemaEnumAndStruct(t *testing.T) {

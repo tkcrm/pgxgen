@@ -403,7 +403,7 @@
           "properties": {
             "include_column_names": {
               "type": "boolean",
-              "description": "Emit per-table column-name constants (e.g. `UsersColumnEmail = \"email\"`)."
+              "description": "Emit per-table column-name constants (e.g. `ColumnUsersEmail = \"email\"`)."
             }
           }
         }

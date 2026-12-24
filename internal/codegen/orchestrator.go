@@ -12,6 +12,7 @@ import (
 	"github.com/tkcrm/pgxgen/internal/codegen/constants"
 	"github.com/tkcrm/pgxgen/internal/codegen/crud"
 	"github.com/tkcrm/pgxgen/internal/codegen/models"
+	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	sqlcgen "github.com/tkcrm/pgxgen/internal/codegen/sqlc"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/engine"
@@ -50,6 +51,8 @@ func (o *Orchestrator) shouldRun(target string, opts GenerateOpts) bool {
 // Generate runs all configured generators.
 func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]GenerationResult, error) {
 	var allResults []GenerationResult
+	var constGen constants.Generator
+	queries := make(queryDirs)
 
 	for _, schema := range o.cfg.Schemas {
 		start := time.Now()
@@ -78,10 +81,11 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 			debugf("parse schema: %s", time.Since(stepStart))
 		}
 
+		firstResult := len(allResults)
 		// 1. Generate CRUD SQL
 		if o.shouldRun("crud", opts) && cat != nil {
 			stepStart := time.Now()
-			results, err := o.generateCrud(&schema, cat)
+			results, err := o.generateCrud(&schema, cat, queries)
 			if err != nil {
 				return nil, fmt.Errorf("generate crud for schema %s: %w", schema.Name, err)
 			}
@@ -92,7 +96,7 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 		// 1b. Generate custom queries
 		if o.shouldRun("crud", opts) && len(schema.CustomQueries) > 0 {
 			stepStart := time.Now()
-			results, err := o.generateCustomQueries(&schema)
+			results, err := o.generateCustomQueries(&schema, queries)
 			if err != nil {
 				return nil, fmt.Errorf("generate custom queries for schema %s: %w", schema.Name, err)
 			}
@@ -100,24 +104,21 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 			debugf("generate custom queries: %s (%d files)", time.Since(stepStart), len(results))
 		}
 
-		// Flush CRUD + custom-query results to disk now so sqlc can read them.
-		// sqlc parses query files from disk, so they must exist before sqlc runs.
-		if err := WriteResults(allResults, opts.DryRun); err != nil {
-			return nil, fmt.Errorf("write crud results for schema %s: %w", schema.Name, err)
-		}
-		for i := range allResults {
-			allResults[i].Action = ActionUnchanged
-		}
-
 		// 2. Generate models (reuses parsed catalog + sqlc config for overrides/defaults)
 		if o.shouldRun("models", opts) && schema.Models != nil {
 			stepStart := time.Now()
-			if err := models.GenerateFromV2Config(
-				o.logger, o.configDir, schema.Models, schema.Engine, schema.SchemaDir, cat, schema.Sqlc,
-			); err != nil {
+			data, err := models.Generate(&schema, cat)
+			if err != nil {
 				return nil, fmt.Errorf("generate models for schema %s: %w", schema.Name, err)
 			}
+			path := filepath.Join(o.resolvePath(schema.Models.OutputDir), schema.Models.GetOutputFileName())
+			allResults = append(allResults, PrepareResult(path, data))
 			debugf("generate models: %s", time.Since(stepStart))
+		}
+
+		// sqlc reads this schema's queries and model package from disk.
+		if err := WriteResults(allResults[firstResult:], opts.DryRun); err != nil {
+			return nil, fmt.Errorf("write results for schema %s: %w", schema.Name, err)
 		}
 
 		// 3. Run sqlc — skipped in dry-run because sqlc has no preview mode and
@@ -131,20 +132,29 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 			debugf("sqlc generate: %s", time.Since(stepStart))
 		}
 
-		// 4. Generate constants (reuse parsed catalog)
+		// Collect constants across schemas that share an output package.
 		if o.shouldRun("constants", opts) && cat != nil {
 			stepStart := time.Now()
-			if err := constants.GenerateFromV2ConfigWithCatalog(
-				o.logger, o.configDir, &schema, cat,
-			); err != nil {
+			if err := constGen.AddSchema(o.configDir, &schema, cat); err != nil {
 				return nil, fmt.Errorf("generate constants for schema %s: %w", schema.Name, err)
 			}
-			debugf("generate constants: %s", time.Since(stepStart))
+			debugf("collect constants: %s", time.Since(stepStart))
 		}
 
 		o.logger.Infof("schema %q generated in %s", schema.Name, time.Since(start))
 	}
 
+	files, err := constGen.Files()
+	if err != nil {
+		return nil, err
+	}
+	start := len(allResults)
+	for _, file := range files {
+		allResults = append(allResults, PrepareResult(file.Path, file.Content))
+	}
+	if err := WriteResults(allResults[start:], opts.DryRun); err != nil {
+		return nil, fmt.Errorf("write constants: %w", err)
+	}
 	return allResults, nil
 }
 
@@ -170,7 +180,33 @@ func (o *Orchestrator) parseSchema(schema *config.SchemaConfig) (*catalog.Catalo
 	return cat, nil
 }
 
-func (o *Orchestrator) generateCrud(schema *config.SchemaConfig, cat *catalog.Catalog) ([]GenerationResult, error) {
+// Generated query files in the same directory share a sqlc method namespace.
+type queryDir struct {
+	files   map[string]string
+	methods naming.Scope
+}
+
+type queryDirs map[string]queryDir
+
+func (dirs queryDirs) reserve(path, origin string) (naming.Scope, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	dir, file := filepath.Split(abs)
+	q, ok := dirs[dir]
+	if !ok {
+		q = queryDir{files: make(map[string]string), methods: make(naming.Scope)}
+		dirs[dir] = q
+	}
+	if prev, ok := q.files[file]; ok {
+		return nil, fmt.Errorf("query file %q conflicts between %q and %q", path, prev, origin)
+	}
+	q.files[file] = origin
+	return q.methods, nil
+}
+
+func (o *Orchestrator) generateCrud(schema *config.SchemaConfig, cat *catalog.Catalog, queries queryDirs) ([]GenerationResult, error) {
 	if len(schema.Tables) == 0 {
 		return nil, nil
 	}
@@ -180,7 +216,7 @@ func (o *Orchestrator) generateCrud(schema *config.SchemaConfig, cat *catalog.Ca
 		return nil, err
 	}
 
-	gen := crud.New(eng)
+	gen := crud.New(eng, schema.Renames())
 
 	tableNames := slices.Sorted(maps.Keys(schema.Tables))
 
@@ -200,17 +236,10 @@ func (o *Orchestrator) generateCrud(schema *config.SchemaConfig, cat *catalog.Ca
 			defaultCrud = schema.Defaults.Crud
 		}
 
-		// Pass schema-qualified name for SQL generation, Go name for identifiers
-		goName := parts.GoName()
-		data, err := gen.GenerateTable(parts.SQLTableName(), goName, tableConfig, defaultCrud, columns)
-		if err != nil {
-			return nil, fmt.Errorf("generate table %s: %w", tableName, err)
-		}
-
-		if len(data) == 0 {
+		if tableConfig.Crud == nil || len(tableConfig.Crud.Methods) == 0 {
 			continue
 		}
-
+		goName := parts.GoName()
 		// Use Go name for directory and file paths
 		queriesDir := schema.ResolveQueriesDir(goName)
 		if tableConfig.QueriesDir != "" {
@@ -221,13 +250,23 @@ func (o *Orchestrator) generateCrud(schema *config.SchemaConfig, cat *catalog.Ca
 		}
 
 		outputPath := filepath.Join(o.resolvePath(queriesDir), goName+"_gen.sql")
-		results = append(results, PrepareResult(outputPath, data))
+		names, err := queries.reserve(outputPath, tableName)
+		if err != nil {
+			return nil, err
+		}
+		data, err := gen.GenerateTable(parts.SQLTableName(), goName, tableConfig, defaultCrud, columns, names)
+		if err != nil {
+			return nil, fmt.Errorf("generate table %s: %w", tableName, err)
+		}
+		if len(data) != 0 {
+			results = append(results, PrepareResult(outputPath, data))
+		}
 	}
 
 	return results, nil
 }
 
-func (o *Orchestrator) generateCustomQueries(schema *config.SchemaConfig) ([]GenerationResult, error) {
+func (o *Orchestrator) generateCustomQueries(schema *config.SchemaConfig, queries queryDirs) ([]GenerationResult, error) {
 	var results []GenerationResult
 
 	for _, cq := range schema.CustomQueries {
@@ -245,6 +284,13 @@ func (o *Orchestrator) generateCustomQueries(schema *config.SchemaConfig) ([]Gen
 
 		fileName := fmt.Sprintf("custom_%s_gen.sql", strings.ToLower(cq.Name))
 		outputPath := filepath.Join(o.resolvePath(queriesDir), fileName)
+		names, err := queries.reserve(outputPath, cq.Name)
+		if err != nil {
+			return nil, err
+		}
+		if err := names.Declare(cq.Name, "custom query "+cq.Name); err != nil {
+			return nil, err
+		}
 		results = append(results, PrepareResult(outputPath, []byte(content)))
 	}
 

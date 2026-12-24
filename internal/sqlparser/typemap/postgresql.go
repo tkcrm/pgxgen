@@ -1,6 +1,7 @@
 package typemap
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
@@ -379,40 +380,27 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 		return "any"
 
 	default:
-		// Check for enum types.
-		// Column type may be schema-qualified (e.g. "shop.order_status").
-		// When schema-qualified, prefer an exact schema+name match to avoid
-		// collisions between same-named enums in different schemas.
-		colSchema, bareColumnType, qualified := strings.CutLast(columnType, ".")
+		// Match the requested schema first, including the default schema for
+		// unqualified types. The Go declaration order must not affect lookup.
+		schema, name, qualified := strings.CutLast(columnType, ".")
 		if !qualified {
-			colSchema, bareColumnType = "", columnType
+			schema, name = cmp.Or(opts.DefaultSchema, "public"), columnType
 		}
-
-		// First pass: if column type is schema-qualified, find exact schema match
-		if colSchema != "" {
-			for _, enum := range enums {
-				if strings.EqualFold(enum.Name, bareColumnType) && strings.EqualFold(enum.Schema, colSchema) {
-					return opts.enumType(enum, notNull)
-				}
-			}
-		}
-
-		// Second pass: match by bare name (backward-compatible for non-qualified types)
+		var fallback *catalog.Enum
 		for _, enum := range enums {
-			if strings.EqualFold(enum.Name, columnType) || strings.EqualFold(enum.Name, bareColumnType) {
+			if !strings.EqualFold(enum.Name, name) {
+				continue
+			}
+			if strings.EqualFold(enum.Schema, schema) {
 				return opts.enumType(enum, notNull)
 			}
+			if fallback == nil && !qualified {
+				fallback = enum
+			}
+		}
+		if fallback != nil {
+			return opts.enumType(fallback, notNull)
 		}
 		return "any"
 	}
-}
-
-// enumGoName returns the name to use for Go type generation.
-// For enums in non-default schemas, it prepends the schema name to match
-// sqlc's convention (e.g. schema "subscription", enum "order_status" → "subscription_order_status").
-func enumGoName(enum *catalog.Enum, defaultSchema string) string {
-	if enum.Schema != "" && enum.Schema != defaultSchema {
-		return enum.Schema + "_" + enum.Name
-	}
-	return enum.Name
 }

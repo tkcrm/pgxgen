@@ -268,9 +268,14 @@ func TestGenerate_DryRunSkipsWritesAndSqlc(t *testing.T) {
 	tmp, configPath := setupTestProject(t)
 	cfg := newTestConfig(true)
 
+	cfg.Schemas[0].Models = &config.ModelsConfig{OutputDir: "internal/domain", PackageName: "domain"}
 	orch := NewOrchestrator(logger.New(), cfg, configPath)
-	_, err := orch.Generate(t.Context(), GenerateOpts{DryRun: true})
+	results, err := orch.Generate(t.Context(), GenerateOpts{DryRun: true})
 	require.NoError(t, err)
+	require.Len(t, results, 2)
+	require.Equal(t, ActionCreate, results[0].Action)
+	require.Equal(t, ActionCreate, results[1].Action)
+	require.Contains(t, string(results[1].Content), "type User struct")
 
 	assert.NoDirExists(t, filepath.Join(tmp, "sql", "queries"), "dry-run must not write CRUD files")
 	assert.NoDirExists(t, filepath.Join(tmp, "internal"), "dry-run must not invoke sqlc")
@@ -323,4 +328,76 @@ func TestGenerate_SqlcConfigKeptWhenFlagSet(t *testing.T) {
 	data, err := os.ReadFile(sqlcPath)
 	require.NoError(t, err)
 	assert.NotEmpty(t, data, "kept sqlc.yaml must have content")
+}
+
+func TestConstantsDryRunAndConflict(t *testing.T) {
+	tmp, configPath := setupTestProject(t)
+	cfg := newTestConfig(true)
+	schema := &cfg.Schemas[0]
+	schema.Defaults.Constants = &config.ConstantsDefaultsConfig{IncludeColumnNames: true}
+	schema.Sqlc.Overrides = &config.SqlcOverridesConfig{Rename: map[string]string{"email": "Address"}}
+	gen := NewOrchestrator(logger.New(), cfg, configPath)
+	opts := GenerateOpts{Targets: []string{"constants"}, DryRun: true}
+	files, err := gen.Generate(t.Context(), opts)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	path := filepath.Join(tmp, "internal", "store", "repos", "users", "constants_gen.go")
+	require.Equal(t, path, files[0].Path)
+	require.NoFileExists(t, path)
+
+	opts.DryRun = false
+	_, err = gen.Generate(t.Context(), opts)
+	require.NoError(t, err)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(before), "ColumnUsersAddress")
+	require.Contains(t, string(before), "ColumnUsersID")
+	require.Contains(t, string(before), "UsersColumns()")
+	files, err = gen.Generate(t.Context(), opts)
+	require.NoError(t, err)
+	require.Equal(t, ActionUnchanged, files[0].Action)
+
+	schema.Sqlc.Overrides.Rename["name"] = "Address"
+	_, err = gen.Generate(t.Context(), opts)
+	require.ErrorContains(t, err, "ColumnUsersAddress")
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestQueryConflicts(t *testing.T) {
+	for _, tc := range []struct{ name, ddl, first, second, want string }{
+		{"same path", "CREATE SCHEMA shop; CREATE TABLE shop.orders (id int PRIMARY KEY); CREATE TABLE shop_orders (id int PRIMARY KEY);", "shop.orders", "shop_orders", "shop_orders_gen.sql"},
+		{"same method", "CREATE TABLE people (id int PRIMARY KEY); CREATE TABLE person (id int PRIMARY KEY);", "people", "person", "Person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp, path := setupTestProject(t)
+			require.NoError(t, os.WriteFile(filepath.Join(tmp, "sql", "migrations", "001_init.sql"), []byte(tc.ddl), 0o644))
+			cfg := newTestConfig(false)
+			s := &cfg.Schemas[0]
+			s.Engine = "postgresql"
+			s.Defaults.QueriesDirPrefix = ""
+			s.Defaults.QueriesDir = "queries"
+			s.Tables = map[string]config.TableConfig{tc.first: s.Tables["users"], tc.second: s.Tables["users"]}
+			gen := NewOrchestrator(logger.New(), cfg, path)
+			_, err := gen.Generate(t.Context(), GenerateOpts{Targets: []string{"crud"}})
+			require.ErrorContains(t, err, tc.want)
+			require.NoDirExists(t, filepath.Join(tmp, "queries"))
+		})
+	}
+}
+
+func TestCustomQueryScope(t *testing.T) {
+	tmp, path := setupTestProject(t)
+	cfg := newTestConfig(false)
+	s := &cfg.Schemas[0]
+	s.CustomQueries = []config.CustomQueryConfig{{Name: "GetUser", OutputDir: "sql/queries/./users", SQL: "SELECT 1", Type: "one"}}
+	gen := NewOrchestrator(logger.New(), cfg, path)
+	opts := GenerateOpts{Targets: []string{"crud"}}
+	_, err := gen.Generate(t.Context(), opts)
+	require.ErrorContains(t, err, "GetUser")
+	require.NoDirExists(t, filepath.Join(tmp, "sql", "queries"))
+	s.CustomQueries[0].OutputDir = "sql/queries/other"
+	_, err = gen.Generate(t.Context(), opts)
+	require.NoError(t, err)
 }

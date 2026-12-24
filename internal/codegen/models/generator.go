@@ -7,146 +7,35 @@ import (
 	"go/format"
 	"maps"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
-	"github.com/jinzhu/inflection"
+	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	"github.com/tkcrm/pgxgen/internal/config"
-	"github.com/tkcrm/pgxgen/internal/sqlparser"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/typemap"
-	"github.com/tkcrm/pgxgen/pkg/logger"
-	"github.com/tkcrm/pgxgen/utils" // for SaveFile
 )
 
-// Common Go acronyms that should be fully uppercased.
-var acronyms = map[string]string{
-	"id":  "ID",
-	"ids": "IDs",
-	// "url":   "URL",
-	// "uri":   "URI",
-	// "api":   "API",
-	// "http":  "HTTP",
-	// "https": "HTTPS",
-	// "ip":    "IP",
-	// "sql":   "SQL",
-	// "ssh":   "SSH",
-	// "tcp":   "TCP",
-	// "udp":   "UDP",
-	// "uid":   "UID",
-	// "uuid":  "UUID",
-	// "json":  "JSON",
-	// "xml":   "XML",
-	// "html":  "HTML",
-	// "css":   "CSS",
-	// "js":    "JS",
-	// "cpu":   "CPU",
-	// "gpu":   "GPU",
-	// "os":    "OS",
-	// "db":    "DB",
-	// "io":    "IO",
-	// "eof":   "EOF",
-	// "tls":   "TLS",
-	// "ttl":   "TTL",
-	// "dns":   "DNS",
-}
-
-// GenerateFromV2Config generates Go models from SQL schema using v2 config.
-// If cat is nil, the schema will be parsed from schemaDir.
-func GenerateFromV2Config(
-	l logger.Logger,
-	configDir string,
-	modelsCfg *config.ModelsConfig,
-	engine string,
-	schemaDir string,
-	cat *catalog.Catalog,
-	sqlcCfg *config.SqlcConfig,
-) error {
-	if modelsCfg == nil {
-		return nil
-	}
-
-	if engine == "" {
-		engine = "postgresql"
-	}
-
-	// Parse schema if not provided
-	if cat == nil {
-		resolvedSchemaDir := schemaDir
-		if !filepath.IsAbs(resolvedSchemaDir) {
-			absDir, err := filepath.Abs(filepath.Join(configDir, resolvedSchemaDir))
-			if err != nil {
-				return fmt.Errorf("resolve schema dir: %w", err)
-			}
-			resolvedSchemaDir = absDir
-		}
-
-		parser, err := sqlparser.NewParser(engine)
-		if err != nil {
-			return fmt.Errorf("create parser: %w", err)
-		}
-
-		files, err := sqlparser.ResolveSchemaFiles(resolvedSchemaDir)
-		if err != nil {
-			return fmt.Errorf("resolve schema files: %w", err)
-		}
-
-		var parseErr error
-		cat, parseErr = parser.ParseSchema(files)
-		if parseErr != nil {
-			return fmt.Errorf("parse schema: %w", parseErr)
-		}
-	}
-
-	mapper, err := typemap.NewTypeMapper(engine)
+// Generate renders models from the same parsed schema used for CRUD and constants.
+func Generate(schema *config.SchemaConfig, cat *catalog.Catalog) ([]byte, error) {
+	mapper, err := typemap.NewTypeMapper(schema.Engine)
 	if err != nil {
-		return fmt.Errorf("create type mapper: %w", err)
+		return nil, fmt.Errorf("create type mapper: %w", err)
 	}
 
-	sqlPackage := cmp.Or(modelsCfg.SqlPackage, "pgx/v5")
-
-	emitPointers := modelsCfg.EmitPointersForNull
-
-	mapOpts := typemap.Options{
-		SqlPackage:          sqlPackage,
-		EmitPointersForNull: emitPointers,
+	cfg := schema.Models
+	opts := typemap.Options{
+		SqlPackage:          cmp.Or(cfg.SqlPackage, "pgx/v5"),
+		EmitPointersForNull: cfg.EmitPointersForNull,
 		DefaultSchema:       cat.DefaultSchema,
 	}
-
-	var sqlcOverrides *config.SqlcOverridesConfig
-	var sqlcDefaults *config.SqlcDefaultsConfig
-	if sqlcCfg != nil {
-		sqlcOverrides = sqlcCfg.Overrides
-		sqlcDefaults = sqlcCfg.Defaults
-		// A schema with sqlc: {} still uses sqlc's model naming rules.
-		if sqlcDefaults == nil {
-			sqlcDefaults = &config.SqlcDefaultsConfig{}
-		}
+	var overrides *config.SqlcOverridesConfig
+	var defaults *config.SqlcDefaultsConfig
+	if schema.Sqlc != nil {
+		overrides = schema.Sqlc.Overrides
+		defaults = schema.Sqlc.Defaults
 	}
-
-	code, err := renderModels(modelsCfg, cat, mapper, mapOpts, sqlcOverrides, sqlcDefaults)
-	if err != nil {
-		return fmt.Errorf("render models: %w", err)
-	}
-
-	outputDir := modelsCfg.OutputDir
-	if !filepath.IsAbs(outputDir) {
-		absDir, err := filepath.Abs(filepath.Join(configDir, outputDir))
-		if err != nil {
-			return fmt.Errorf("resolve output dir: %w", err)
-		}
-		outputDir = absDir
-	}
-
-	if err := utils.SaveFile(outputDir, modelsCfg.GetOutputFileName(), code); err != nil {
-		return fmt.Errorf("save file: %w", err)
-	}
-
-	l.Infof("models generated: %s/%s", outputDir, modelsCfg.GetOutputFileName())
-	return nil
+	return renderModels(cfg, cat, mapper, opts, overrides, defaults)
 }
 
 func renderModels(
@@ -181,90 +70,74 @@ func renderModelsRaw(
 	sqlcOverrides *config.SqlcOverridesConfig,
 	sqlcDefaults *config.SqlcDefaultsConfig,
 ) ([]byte, error) {
-	// Collect all enums, tables, and views across schemas.
-	// For non-default schemas, prefix names with schema to match sqlc's naming
-	// (e.g. shop.shops → "shop_shops" → Go type "ShopShop").
-	type enumEntry struct {
-		enum   *catalog.Enum
-		goName string // schema-prefixed name for Go type generation
+	var renames naming.Renames
+	if sqlcOverrides != nil {
+		renames = sqlcOverrides.Rename
 	}
-	var allEnumEntries []enumEntry
-	var allEnums []*catalog.Enum
-	var allTables []*catalog.Table
-	var allViews []*catalog.View
-	for _, s := range cat.Schemas {
-		for _, e := range s.Enums {
-			allEnumEntries = append(allEnumEntries, enumEntry{
-				enum:   e,
-				goName: sqlcGoName(e.Name, s.Name, cat.DefaultSchema),
-			})
+	modelName := func(name, schema string) string {
+		key := naming.Qualified(name, schema, cat.DefaultSchema)
+		if sqlcDefaults == nil || !sqlcDefaults.EmitExactTableNames {
+			key = naming.Singular(key)
 		}
-		allEnums = append(allEnums, s.Enums...)
-		allTables = append(allTables, s.Tables...)
-		allViews = append(allViews, s.Views...)
+		return renames.Resolve(key)
 	}
 
-	// Filter out skipped tables/views and enums
-	if len(cfg.SkipTables) > 0 {
-		skipTables := make(map[string]struct{}, len(cfg.SkipTables))
-		for _, name := range cfg.SkipTables {
-			skipTables[name] = struct{}{}
+	mapOpts.EnumNames = make(map[*catalog.Enum]string)
+	enumKeys := make(map[*catalog.Enum]string)
+	var enums []*catalog.Enum
+	var tables, views []model
+	for _, schema := range cat.Schemas {
+		for _, e := range schema.Enums {
+			if !slices.Contains(cfg.SkipEnums, e.Name) {
+				key := naming.Qualified(e.Name, schema.Name, cat.DefaultSchema)
+				enumKeys[e] = key
+				mapOpts.EnumNames[e] = renames.Resolve(key)
+				enums = append(enums, e)
+			}
 		}
-		allTables = filterSlice(allTables, func(t *catalog.Table) bool {
-			_, skip := skipTables[t.Name]
-			return !skip
-		})
-		allViews = filterSlice(allViews, func(v *catalog.View) bool {
-			_, skip := skipTables[v.Name]
-			return !skip
-		})
-	}
-	if len(cfg.SkipEnums) > 0 {
-		skipEnums := make(map[string]struct{}, len(cfg.SkipEnums))
-		for _, name := range cfg.SkipEnums {
-			skipEnums[name] = struct{}{}
+		for _, t := range schema.Tables {
+			if !slices.Contains(cfg.SkipTables, t.Name) {
+				tables = append(tables, model{t.Name, modelName(t.Name, schema.Name), t.Comment, t.Columns})
+			}
 		}
-		allEnumEntries = filterSlice(allEnumEntries, func(e enumEntry) bool {
-			_, skip := skipEnums[e.enum.Name]
-			return !skip
-		})
-		allEnums = filterSlice(allEnums, func(e *catalog.Enum) bool {
-			_, skip := skipEnums[e.Name]
-			return !skip
-		})
+		for _, v := range schema.Views {
+			if !slices.Contains(cfg.SkipTables, v.Name) {
+				views = append(views, model{v.Name, modelName(v.Name, schema.Name), v.Comment, v.Columns})
+			}
+		}
 	}
 
-	slices.SortFunc(allEnumEntries, func(a, b enumEntry) int {
-		return cmp.Compare(a.goName, b.goName)
+	// Keep catalog order for type resolution when multiple schemas define the same enum.
+	sortedEnums := slices.Clone(enums)
+	slices.SortFunc(sortedEnums, func(a, b *catalog.Enum) int {
+		return cmp.Compare(mapOpts.EnumNames[a], mapOpts.EnumNames[b])
 	})
-	slices.SortFunc(allTables, func(a, b *catalog.Table) int {
-		return cmp.Compare(singularTableName(sqlcGoName(a.Name, a.Schema, cat.DefaultSchema)),
-			singularTableName(sqlcGoName(b.Name, b.Schema, cat.DefaultSchema)))
-	})
-	slices.SortFunc(allViews, func(a, b *catalog.View) int {
-		return cmp.Compare(singularTableName(sqlcGoName(a.Name, a.Schema, cat.DefaultSchema)),
-			singularTableName(sqlcGoName(b.Name, b.Schema, cat.DefaultSchema)))
-	})
+	byName := func(a, b model) int { return cmp.Compare(a.goName, b.goName) }
+	slices.SortFunc(tables, byName)
+	slices.SortFunc(views, byName)
 
-	// First pass: render body to collect which types are used
 	var body bytes.Buffer
-	mapOpts.EnumNames = make(map[*catalog.Enum]string, len(allEnumEntries))
-	for _, entry := range allEnumEntries {
-		name := modelIdentifier(entry.goName, sqlcOverrides, sqlcDefaults)
-		mapOpts.EnumNames[entry.enum] = name
-		renderEnum(&body, name, entry.enum)
+	names := make(naming.Scope)
+	for _, e := range sortedEnums {
+		name := mapOpts.EnumNames[e]
+		if err := renderEnum(&body, names, renames, enumKeys[e], name, e); err != nil {
+			return nil, err
+		}
 		// sqlc also references nullable variants in query results (e.g. outer joins).
-		if sqlcDefaults != nil && !slices.Contains(cfg.CustomTypes, "Null"+name) {
+		if !slices.Contains(cfg.CustomTypes, "Null"+name) {
+			if err := names.Declare("Null"+name, "nullable "+e.Name); err != nil {
+				return nil, err
+			}
 			fmt.Fprintf(&body, "type Null%s = sql.Null[%s]\n\n", name, name)
 		}
 	}
-	for _, table := range allTables {
-		goName := sqlcGoName(table.Name, table.Schema, cat.DefaultSchema)
-		renderStruct(&body, cfg, goName, table.Name, table.Comment, table.Columns, mapper, allEnums, mapOpts, sqlcOverrides, sqlcDefaults)
-	}
-	for _, view := range allViews {
-		goName := sqlcGoName(view.Name, view.Schema, cat.DefaultSchema)
-		renderStruct(&body, cfg, goName, view.Name, view.Comment, view.Columns, mapper, allEnums, mapOpts, sqlcOverrides, sqlcDefaults)
+	for _, m := range append(tables, views...) {
+		if err := names.DeclareExported(m.goName, m.table); err != nil {
+			return nil, err
+		}
+		if err := m.render(&body, cfg, mapper, enums, mapOpts, sqlcOverrides, sqlcDefaults, renames); err != nil {
+			return nil, err
+		}
 	}
 
 	// Collect imports from the rendered body
@@ -354,103 +227,61 @@ func extractImportPath(v any) string {
 	return ""
 }
 
-func renderEnum(buf *bytes.Buffer, typeName string, enum *catalog.Enum) {
+func renderEnum(buf *bytes.Buffer, names naming.Scope, renames naming.Renames, key, typeName string, enum *catalog.Enum) error {
+	if err := names.DeclareExported(typeName, key); err != nil {
+		return err
+	}
 	fmt.Fprintf(buf, "type %s string\n\n", typeName)
-	buf.WriteString("const (\n")
-	for _, val := range enum.Values {
-		constName := typeName + toCamelCase(val)
-		fmt.Fprintf(buf, "\t%s %s = %q\n", constName, typeName, val)
+	values := renames.EnumValues(key, enum.Values)
+	if len(values) > 0 {
+		buf.WriteString("const (\n")
+		for i, val := range enum.Values {
+			name := values[i]
+			if err := names.Declare(name, enum.Name+"."+val); err != nil {
+				return err
+			}
+			fmt.Fprintf(buf, "\t%s %s = %q\n", name, typeName, val)
+		}
+		buf.WriteString(")\n\n")
 	}
-	buf.WriteString(")\n\n")
-
 	fmt.Fprintf(buf, "func (e %s) Valid() bool {\n", typeName)
-	buf.WriteString("\tswitch e {\n")
-	buf.WriteString("\tcase ")
-	for i, val := range enum.Values {
-		if i > 0 {
-			buf.WriteString(",\n\t\t")
-		}
-		buf.WriteString(typeName)
-		buf.WriteString(toCamelCase(val))
+	if len(values) > 0 {
+		fmt.Fprintf(buf, "\tswitch e {\n\tcase %s:\n\t\treturn true\n\t}\n", strings.Join(values, ",\n\t\t"))
 	}
-	buf.WriteString(":\n")
-	buf.WriteString("\t\treturn true\n")
-	buf.WriteString("\t}\n")
-	buf.WriteString("\treturn false\n")
-	buf.WriteString("}\n\n")
+	buf.WriteString("\treturn false\n}\n\n")
+	return nil
 }
 
-// sqlc uses only "id" as an initialism, so role_ids must match the
-// RoleIds field referenced by Scan. Keep standalone model naming unchanged.
-func modelIdentifier(name string, overrides *config.SqlcOverridesConfig, defaults *config.SqlcDefaultsConfig) string {
-	if overrides != nil && overrides.Rename[name] != "" {
-		return overrides.Rename[name]
-	}
-	if defaults == nil {
-		return toCamelCase(name)
-	}
-
-	var out strings.Builder
-	for _, part := range strings.FieldsFunc(name, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
-		if part == "id" {
-			out.WriteString("ID")
-			continue
-		}
-		first, size := utf8.DecodeRuneInString(part)
-		if out.Len() == 0 && unicode.IsDigit(first) {
-			out.WriteByte('_')
-		}
-		out.WriteRune(unicode.ToUpper(first))
-		out.WriteString(part[size:])
-	}
-	return out.String()
+type model struct {
+	table   string
+	goName  string
+	comment string
+	columns []*catalog.Column
 }
 
-// sqlc applies these exceptions before looking up Go renames.
-func singularTableName(name string) string {
-	switch strings.ToLower(name) {
-	case "campus", "meta", "metadata":
-		return name
-	case "calories":
-		return "calorie"
-	case "waves":
-		return "wave"
-	}
-	return inflection.Singular(name)
-}
-
-func renderStruct(
+func (m model) render(
 	buf *bytes.Buffer,
 	cfg *config.ModelsConfig,
-	goName string,
-	tableName string,
-	comment string,
-	columns []*catalog.Column,
 	mapper typemap.TypeMapper,
 	enums []*catalog.Enum,
 	mapOpts typemap.Options,
 	sqlcOverrides *config.SqlcOverridesConfig,
 	sqlcDefaults *config.SqlcDefaultsConfig,
-) {
-	if sqlcDefaults == nil {
-		goName = inflection.Singular(goName)
-	} else if !sqlcDefaults.EmitExactTableNames {
-		goName = singularTableName(goName)
+	renames naming.Renames,
+) error {
+	if m.comment != "" {
+		fmt.Fprintf(buf, "// %s %s\n", m.goName, m.comment)
 	}
-	structName := modelIdentifier(goName, sqlcOverrides, sqlcDefaults)
+	fmt.Fprintf(buf, "type %s struct {\n", m.goName)
 
-	if comment != "" {
-		fmt.Fprintf(buf, "// %s %s\n", structName, comment)
-	}
-
-	fmt.Fprintf(buf, "type %s struct {\n", structName)
-
-	for _, col := range columns {
-		fieldName := modelIdentifier(col.Name, sqlcOverrides, sqlcDefaults)
-		fieldType := resolveType(cfg, tableName, col, mapper, enums, mapOpts, sqlcOverrides)
-		tags := buildTags(cfg, tableName, col, sqlcOverrides, sqlcDefaults)
+	fields := make(naming.Scope, len(m.columns))
+	for _, col := range m.columns {
+		fieldName := renames.Resolve(col.Name)
+		if err := fields.DeclareExported(fieldName, m.table+"."+col.Name); err != nil {
+			return err
+		}
+		fieldType := resolveType(cfg, m.table, col, mapper, enums, mapOpts, sqlcOverrides)
+		tags := buildTags(cfg, m.table, col, sqlcOverrides, sqlcDefaults)
 
 		tagStr := ""
 		if len(tags) > 0 {
@@ -461,10 +292,11 @@ func renderStruct(
 	}
 
 	if cfg.IncludeStructComments {
-		fmt.Fprintf(buf, "} // @name %s\n\n", structName)
+		fmt.Fprintf(buf, "} // @name %s\n\n", m.goName)
 	} else {
 		buf.WriteString("}\n\n")
 	}
+	return nil
 }
 
 // resolveType checks sqlc overrides → models type_overrides → default typemap.
@@ -611,46 +443,4 @@ func buildTags(cfg *config.ModelsConfig, tableName string, col *catalog.Column, 
 	}
 
 	return tags
-}
-
-// filterSlice returns a new slice containing only elements for which keep returns true.
-func filterSlice[T any](s []T, keep func(T) bool) []T {
-	result := make([]T, 0, len(s))
-	for _, v := range s {
-		if keep(v) {
-			result = append(result, v)
-		}
-	}
-	return result
-}
-
-// sqlcGoName returns the name that sqlc would use for a database object.
-// For objects in the default schema (e.g. "public"), it returns the bare name.
-// For objects in other schemas, it prepends the schema name with an underscore,
-// matching sqlc's convention (e.g. schema "shop", table "shops" → "shop_shops").
-func sqlcGoName(name, schema, defaultSchema string) string {
-	if schema == "" || schema == defaultSchema {
-		return name
-	}
-	return schema + "_" + name
-}
-
-// toCamelCase converts snake_case to CamelCase with Go acronym handling.
-// Examples: user_id → UserID, http_url → HTTPURL, name → Name
-func toCamelCase(s string) string {
-	parts := strings.FieldsFunc(s, func(r rune) bool {
-		return r == '_' || r == '-' || r == ' '
-	})
-
-	var result strings.Builder
-	for _, part := range parts {
-		lower := strings.ToLower(part)
-		if acronym, ok := acronyms[lower]; ok {
-			result.WriteString(acronym)
-		} else {
-			result.WriteString(strings.ToUpper(part[:1]))
-			result.WriteString(part[1:])
-		}
-	}
-	return result.String()
 }

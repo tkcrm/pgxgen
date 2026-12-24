@@ -1,161 +1,98 @@
+// Package constants generates typed SQL names without runtime dependencies.
 package constants
 
 import (
-	"bytes"
+	"cmp"
 	"fmt"
-	"go/format"
 	"maps"
 	"path/filepath"
 	"slices"
 
-	"github.com/gobeam/stringy"
+	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
-	"github.com/tkcrm/pgxgen/pkg/logger"
 	"github.com/tkcrm/pgxgen/utils"
 )
 
-const defaultFileName = "constants_gen.go"
-
-// GenerateFromV2ConfigWithCatalog generates Go constants using a pre-parsed catalog.
-func GenerateFromV2ConfigWithCatalog(
-	l logger.Logger,
-	configDir string,
-	schema *config.SchemaConfig,
-	cat *catalog.Catalog,
-) error {
-	return generateConstants(l, configDir, schema, cat)
+type table struct {
+	name    string
+	goName  string
+	columns []column
 }
 
-func generateConstants(
-	l logger.Logger,
-	configDir string,
-	schema *config.SchemaConfig,
-	cat *catalog.Catalog,
-) error {
-	if len(schema.Tables) == 0 {
-		return nil
+type column struct {
+	name   string
+	goName string
+}
+
+// Generator groups all schemas by output directory so each file is written once.
+type Generator struct {
+	packages map[string][]table
+}
+
+func (g *Generator) AddSchema(configDir string, schema *config.SchemaConfig, cat *catalog.Catalog) error {
+	if g.packages == nil {
+		g.packages = make(map[string][]table)
 	}
-
-	defaultIncludeColumns := false
-	if schema.Defaults != nil && schema.Defaults.Constants != nil {
-		defaultIncludeColumns = schema.Defaults.Constants.IncludeColumnNames
-	}
-
-	type tableEntry struct {
-		tableName      string
-		includeColumns bool
-	}
-	grouped := make(map[string][]tableEntry)
-
-	tableNames := slices.Sorted(maps.Keys(schema.Tables))
-
-	for _, tableName := range tableNames {
-		tableConfig := schema.Tables[tableName]
-		parts := config.ParseTableKey(tableName)
-
-		includeColumns := defaultIncludeColumns
-		hasConstants := tableConfig.Constants != nil
-
-		if hasConstants && tableConfig.Constants.IncludeColumnNames != nil {
-			includeColumns = *tableConfig.Constants.IncludeColumnNames
-		} else if !hasConstants && !defaultIncludeColumns {
+	defaultColumns := schema.Defaults != nil && schema.Defaults.Constants != nil && schema.Defaults.Constants.IncludeColumnNames
+	renames := naming.Renames(schema.Renames())
+	for _, key := range slices.Sorted(maps.Keys(schema.Tables)) {
+		cfg := schema.Tables[key]
+		if cfg.Constants == nil && !defaultColumns {
 			continue
 		}
-
-		// Use Go name for directory resolution
-		outputDir := schema.ResolveOutputDir(parts.GoName())
-		if tableConfig.OutputDir != "" {
-			outputDir = tableConfig.OutputDir
+		includeColumns := defaultColumns
+		if cfg.Constants != nil && cfg.Constants.IncludeColumnNames != nil {
+			includeColumns = *cfg.Constants.IncludeColumnNames
 		}
-		if outputDir == "" {
+
+		parts := config.ParseTableKey(key)
+		dir := cmp.Or(cfg.OutputDir, schema.ResolveOutputDir(parts.GoName()))
+		if dir == "" {
 			continue
 		}
-
-		if !filepath.IsAbs(outputDir) {
-			outputDir = filepath.Join(configDir, outputDir)
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(configDir, dir)
 		}
-
-		absDir, err := filepath.Abs(outputDir)
+		dir, err := filepath.Abs(dir)
 		if err != nil {
-			return fmt.Errorf("abs path: %w", err)
+			return fmt.Errorf("resolve output directory for %q: %w", key, err)
 		}
 
-		grouped[absDir] = append(grouped[absDir], tableEntry{
-			tableName:      tableName,
-			includeColumns: includeColumns,
-		})
-	}
-
-	if len(grouped) == 0 {
-		return nil
-	}
-
-	for outputDir, entries := range grouped {
-		packageName, err := utils.GetGoPackageNameForDir(outputDir)
-		if err != nil || packageName == "" {
-			packageName = filepath.Base(outputDir)
-		}
-
-		params := ConstantsParams{
-			Package: packageName,
-		}
-
-		for _, entry := range entries {
-			parts := config.ParseTableKey(entry.tableName)
-			goName := parts.GoName()
-			// Use Go name for identifier prefix (schema-prefixed when applicable)
-			tablePreffix := stringy.New(goName).CamelCase().UcFirst()
-			// Use schema-qualified name for constant value (SQL usage)
-			sqlName := parts.SQLTableName()
-			params.Tables = append(params.Tables, ConstantsTableNamesParamsItem{
-				NamePreffix:   tablePreffix,
-				Name:          sqlName,
-				BareTableName: goName,
-			})
-
-			if entry.includeColumns {
-				columns := getTableColumns(cat, entry.tableName)
-				for _, col := range columns {
-					colPreffix := tablePreffix + stringy.New(col).CamelCase().UcFirst()
-					params.ColumnNames = append(params.ColumnNames, ConstantsColumnNamesParamsItem{
-						TableName:   sqlName,
-						NamePreffix: colPreffix,
-						Name:        col,
-					})
-				}
+		entry := table{name: parts.SQLTableName(), goName: renames.Resolve(parts.GoName())}
+		if includeColumns {
+			t := cat.FindTable(key)
+			if t == nil {
+				return fmt.Errorf("table %q not found in schema", key)
+			}
+			for _, col := range t.Columns {
+				entry.columns = append(entry.columns, column{name: col.Name, goName: renames.Resolve(col.Name)})
 			}
 		}
-
-		buf := new(bytes.Buffer)
-		if err := RenderConstants(params, buf); err != nil {
-			return fmt.Errorf("render constants: %w", err)
-		}
-
-		compiled, err := format.Source(buf.Bytes())
-		if err != nil {
-			// If format fails, use raw output
-			compiled = buf.Bytes()
-		}
-
-		if err := utils.SaveFile(outputDir, defaultFileName, compiled); err != nil {
-			return fmt.Errorf("save file: %w", err)
-		}
-
-		l.Infof("constants generated in %s", outputDir)
+		g.packages[dir] = append(g.packages[dir], entry)
 	}
-
 	return nil
 }
 
-func getTableColumns(cat *catalog.Catalog, tableName string) []string {
-	table := cat.FindTable(tableName)
-	if table == nil {
-		return nil
+type File struct {
+	Path    string
+	Content []byte
+}
+
+// Files validates all output before the caller writes any constants.
+func (g *Generator) Files() ([]File, error) {
+	files := make([]File, 0, len(g.packages))
+	for _, dir := range slices.Sorted(maps.Keys(g.packages)) {
+		pkg, err := utils.GetGoPackageNameForDir(dir)
+		if err != nil || pkg == "" {
+			pkg = filepath.Base(dir)
+		}
+		path := filepath.Join(dir, "constants_gen.go")
+		data, err := render(pkg, g.packages[dir])
+		if err != nil {
+			return nil, fmt.Errorf("generate %s: %w", path, err)
+		}
+		files = append(files, File{Path: path, Content: data})
 	}
-	columns := make([]string, len(table.Columns))
-	for i, col := range table.Columns {
-		columns[i] = col.Name
-	}
-	return columns
+	return files, nil
 }
