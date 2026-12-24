@@ -41,12 +41,15 @@ func (g *Generator) ValidateMethods(key, schema string, table config.TableConfig
 		if err != nil {
 			return fmt.Errorf("crud.methods.%s: %w", name, err)
 		}
-		if name == "update" && len(data.Columns) == 0 {
-			_, custom, err := g.customTemplate("update")
+		if len(data.Columns) == 0 && (name == "update" || name == "batch_create") {
+			_, custom, err := g.customTemplate(name)
 			if err != nil {
-				return fmt.Errorf("crud.methods.update: %w", err)
+				return fmt.Errorf("crud.methods.%s: %w", name, err)
 			}
 			if !custom {
+				if name == "batch_create" {
+					return errors.New("crud.methods.batch_create: no columns remain after skip_columns and column_values")
+				}
 				return errors.New("crud.methods.update.skip_columns leaves an empty SET clause")
 			}
 		}
