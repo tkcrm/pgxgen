@@ -22,6 +22,7 @@ type existingOutput struct {
 // package also owns its directory because it emits a variable set of Go files.
 type outputRegistry struct {
 	fileRegistry
+	cleanup      *cleanupPlan
 	dirs         map[string]string
 	packages     map[string]string
 	models, sqlc map[string]string
@@ -36,8 +37,9 @@ func newFileRegistry() fileRegistry {
 	return fileRegistry{existing: make(map[int64][]existingOutput), files: make(map[string]string)}
 }
 
-func newOutputRegistry() *outputRegistry {
+func newOutputRegistry(cleanup *cleanupPlan) *outputRegistry {
 	return &outputRegistry{
+		cleanup:      cleanup,
 		fileRegistry: newFileRegistry(),
 		dirs:         make(map[string]string),
 		packages:     make(map[string]string),
@@ -68,6 +70,14 @@ func (r *outputRegistry) directory(dir, owner string) error {
 }
 
 func (r *outputRegistry) file(path, owner string) (string, error) {
+	dest, err := r.reserve(path, owner)
+	if err != nil {
+		return "", err
+	}
+	return dest, r.cleanup.checkOutputClaims(path, dest)
+}
+
+func (r *outputRegistry) reserve(path, owner string) (string, error) {
 	dest, err := outputpath.Resolve("", path)
 	if err != nil {
 		return "", fmt.Errorf("resolve %s output %q: %w", owner, path, err)
@@ -205,7 +215,9 @@ func (r *outputRegistry) checkSQLCQueries() error {
 				}
 			}
 			seen[path] = true
-			if _, err := r.file(path, r.sqlc[dir]); err != nil {
+			// This namespace includes unrelated files. Check ownership
+			// only for outputs selected by preview or compilation.
+			if _, err := r.reserve(path, r.sqlc[dir]); err != nil {
 				return err
 			}
 		}

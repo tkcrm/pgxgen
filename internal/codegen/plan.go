@@ -80,7 +80,7 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 		return nil, err
 	}
 	plan := &generationPlan{cleanup: cleanup, dryRun: opts.DryRun, debug: opts.Debug}
-	outputs := newOutputRegistry()
+	outputs := newOutputRegistry(cleanup)
 	var constGen constants.Generator
 	planned := make(sqlcgen.QueryOverlay)
 	for i := range o.cfg.Schemas {
@@ -167,7 +167,7 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		input.sqlc, err = sqlcgen.PrepareTables(o.configDir, input.schema, input.tables, opts.DryRun, planned)
+		input.sqlc, err = sqlcgen.PrepareTables(o.configDir, input.schema, input.tables, opts.DryRun, planned, input.files)
 		if err != nil {
 			return nil, fmt.Errorf("schema %q: sqlc: %w", input.schema.Name, err)
 		}
@@ -198,7 +198,7 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 	plan.owners, plan.packages = outputs.files, outputs.packages
 	var removed sqlcgen.QueryOverlay
 	var stale map[string]bool
-	if cleanup != nil {
+	if cleanup.managesOutputs() {
 		// Prior records are reserved for cleanup, but may still be read
 		// as sqlc inputs when CRUD generation is not selected.
 		plan.owners = maps.Clone(outputs.files)

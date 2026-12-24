@@ -53,7 +53,8 @@ and keys in `sqlc.overrides.rename` still come from your project.
 Each entry in `schemas` has its own engine, inputs and output settings.
 Resolve relative paths from the directory containing `pgxgen.yaml`.
 `schema_dir` accepts a file or directory. Directory input reads SQL files in
-lexicographic order and skips `*.down.sql`. Use sortable migration names.
+lexicographic order and skips `*.down.sql`. Extension matching ignores case,
+so `001.SQL` is included. Use sortable migration names.
 
 The remaining snippets show sections of one schema unless marked otherwise.
 
@@ -84,8 +85,10 @@ block comments balanced in both sections. Unsupported directives such as
 Text inside quoted values, identifiers, PostgreSQL dollar quotes and
 block comments does not split the migration. The embedded sqlc compiler
 checks for `-- +goose Down` at the start of a line even inside a string.
-pgxgen therefore prepares private forward-only inputs for compilation.
-In sqlc diagnostics, each copy has a one-based index in migration order
+pgxgen prepares private copies of all migrations for sqlc, including plain
+SQL files. It preserves the resolved file order, treats characters such as
+`[` in migration paths literally and copies only the forward section of
+Goose migrations. In sqlc diagnostics, each copy has a one-based index
 and the original filename when it fits. pgxgen adds a lowercase `.sql`
 suffix when required by sqlc.
 
@@ -400,9 +403,11 @@ manifest is published last, with the same rollback protection as outputs.
 Do not edit it by hand. Losing it or renaming the config starts a new
 history. Resolve any overlapping ownership with the old config first.
 pgxgen checks for other ownership manifests under `.pgxgen/` in the
-parent directories of each output. A missing output remains reserved
-until its old config retires it. To transfer ownership, remove that output
-from the old config and regenerate it before running the new one.
+parent directories of each output. This check also applies when the new
+config has cleanup disabled and has never generated files. Editing or
+removing an output leaves its path reserved until the owner retires it.
+To transfer ownership, remove that output from the old config and regenerate
+it before running the new one.
 Before removing SQL, `generate crud` checks adjacent SQL files and configured
 query sources for links to that output. It skips missing sources and does
 not search the rest of the project.

@@ -65,18 +65,16 @@ func (g *sqliteGenerator) writeTable(buf *strings.Builder, table *catalog.Table)
 
 	// FOREIGN KEY constraints (table-level: multi-column or named)
 	for _, fk := range table.ForeignKeys {
-		if len(fk.Columns) > 1 || fk.Name != "" {
+		if fk.SQLiteOwner == nil && (len(fk.Columns) > 1 || fk.Name != "") {
 			lines = append(lines, g.fkConstraintLine(fk))
 		}
 	}
 
 	// CHECK constraints
 	for _, c := range table.Checks {
-		line := fmt.Sprintf("    CHECK (%s)", c.Expression)
-		if c.Name != "" {
-			line = fmt.Sprintf("    CONSTRAINT %s CHECK (%s)", pgQuoteIdent(c.Name), c.Expression)
+		if c.SQLiteOwner == nil {
+			lines = append(lines, "    "+sqliteCheck(c))
 		}
-		lines = append(lines, line)
 	}
 
 	for i, line := range lines {
@@ -100,6 +98,14 @@ func (g *sqliteGenerator) writeTable(buf *strings.Builder, table *catalog.Table)
 		buf.WriteString(strings.Join(options, ", "))
 	}
 	buf.WriteString(";\n\n")
+}
+
+func sqliteCheck(c *catalog.CheckConstraint) string {
+	check := "CHECK (" + c.Expression + ")"
+	if c.Name != "" {
+		return "CONSTRAINT " + pgQuoteIdent(c.Name) + " " + check
+	}
+	return check
 }
 
 func (g *sqliteGenerator) columnLine(col *catalog.Column, table *catalog.Table) string {
@@ -132,10 +138,19 @@ func (g *sqliteGenerator) columnLine(col *catalog.Column, table *catalog.Table) 
 		parts = append(parts, "DEFAULT "+col.Default)
 	}
 
-	// Inline REFERENCES for single-column FK without explicit name
+	// Keep inline constraints on their owner so a subsequent DROP COLUMN
+	// on this consolidated schema removes them as well.
+	for _, c := range table.Checks {
+		if c.SQLiteOwner == col {
+			parts = append(parts, sqliteCheck(c))
+		}
+	}
 	for _, fk := range table.ForeignKeys {
-		if len(fk.Columns) == 1 && fk.Columns[0] == col.Name && fk.Name == "" {
+		if fk.SQLiteOwner == col || len(fk.Columns) == 1 && fk.Columns[0] == col.Name && fk.Name == "" {
 			var ref strings.Builder
+			if fk.Name != "" {
+				fmt.Fprintf(&ref, "CONSTRAINT %s ", pgQuoteIdent(fk.Name))
+			}
 			ref.WriteString("REFERENCES ")
 			ref.WriteString(pgQuoteIdent(fk.RefTable))
 			if len(fk.RefColumns) > 0 {

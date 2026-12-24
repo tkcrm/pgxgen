@@ -122,10 +122,8 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan) ([]Gene
 			continue
 		}
 		if step.stage == "sqlc" && plan.dryRun {
-			if cleanup != nil {
-				if err := cleanup.preview(ctx, in, queries); err != nil {
-					return nil, err
-				}
+			if err := cleanup.preview(ctx, in, queries); err != nil {
+				return nil, err
 			}
 			continue
 		}
@@ -152,7 +150,7 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan) ([]Gene
 					return nil, fmt.Errorf("generate crud for schema %s: %w", schema.Name, err)
 				}
 				if len(data) == 0 {
-					if cleanup != nil {
+					if cleanup.managesOutputs() {
 						return nil, fmt.Errorf("auto_clean: schema %q has a CRUD template that rendered no SQL", schema.Name)
 					}
 					continue
@@ -201,10 +199,7 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan) ([]Gene
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if cleanup != nil {
-		return cleanup.finish(results, plan.dryRun)
-	}
-	return results, nil
+	return cleanup.finish(results, plan.dryRun)
 }
 
 func (in *schemaInput) renderQuery(q queryInput, names naming.Scope) ([]byte, error) {

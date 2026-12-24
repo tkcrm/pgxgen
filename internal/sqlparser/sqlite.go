@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/antlr4-go/antlr/v4"
@@ -419,11 +420,11 @@ func sqliteProcessColumnConstraint(col *catalog.Column, c *sqliteparser.Column_c
 		}
 		return
 	}
+	name := ""
+	if c.CONSTRAINT_() != nil && c.Name() != nil {
+		name = sqliteIdentifier(c.Name().GetText())
+	}
 	if c.UNIQUE_() != nil {
-		name := ""
-		if c.CONSTRAINT_() != nil && c.Name() != nil {
-			name = sqliteIdentifier(c.Name().GetText())
-		}
 		ct.Uniques = append(ct.Uniques, &catalog.UniqueConstraint{
 			Name:    name,
 			Columns: []string{col.Name},
@@ -432,13 +433,10 @@ func sqliteProcessColumnConstraint(col *catalog.Column, c *sqliteparser.Column_c
 	}
 	if c.CHECK_() != nil {
 		if expr := c.Expr(); expr != nil {
-			name := ""
-			if c.CONSTRAINT_() != nil && c.Name() != nil {
-				name = sqliteIdentifier(c.Name().GetText())
-			}
 			ct.Checks = append(ct.Checks, &catalog.CheckConstraint{
-				Name:       name,
-				Expression: sqliteExpressionText(expr),
+				SQLiteOwner: col,
+				Name:        name,
+				Expression:  sqliteExpressionText(expr),
 			})
 		}
 		return
@@ -446,6 +444,8 @@ func sqliteProcessColumnConstraint(col *catalog.Column, c *sqliteparser.Column_c
 	if fkc := c.Foreign_key_clause(); fkc != nil {
 		fk := sqliteParseForeignKeyClause(fkc)
 		if fk != nil {
+			fk.SQLiteOwner = col
+			fk.Name = name
 			fk.Columns = []string{col.Name}
 			ct.ForeignKeys = append(ct.ForeignKeys, fk)
 		}
@@ -862,7 +862,10 @@ func (p *sqliteParser) handleAlterTable(cat *catalog.Catalog, at *sqliteAlterTab
 	if at.DropColumn != "" {
 		for i, c := range table.Columns {
 			if sqliteIdentifierEqual(c.Name, at.DropColumn) {
-				table.Columns = append(table.Columns[:i], table.Columns[i+1:]...)
+				// Column identity survives renames, but not a new ADD with the same name.
+				table.Checks = slices.DeleteFunc(table.Checks, func(check *catalog.CheckConstraint) bool { return check.SQLiteOwner == c })
+				table.ForeignKeys = slices.DeleteFunc(table.ForeignKeys, func(fk *catalog.ForeignKey) bool { return fk.SQLiteOwner == c })
+				table.Columns = slices.Delete(table.Columns, i, i+1)
 				break
 			}
 		}

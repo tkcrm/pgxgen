@@ -103,7 +103,7 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 	if stage != nil {
 		active = stage.config
 	}
-	if err := workspace.prepareSchema(ctx, projectDir, &active); err != nil {
+	if err := workspace.prepareSchema(ctx, pgxgenDir, &active, prepared.migrations); err != nil {
 		return err
 	}
 	data, err := yaml.Marshal(active)
