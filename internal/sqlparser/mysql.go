@@ -253,6 +253,12 @@ func (p *mysqlParser) handleAlterTable(cat *catalog.Catalog, n *pcast.AlterTable
 			mysqlDropIndex(table, spec.Name)
 		case pcast.AlterTableDropForeignKey:
 			table.ForeignKeys = slices.DeleteFunc(table.ForeignKeys, func(fk *catalog.ForeignKey) bool { return strings.EqualFold(fk.Name, spec.Name) })
+		case pcast.AlterTableDropCheck:
+			// TiDB uses this node for both DROP CONSTRAINT and DROP CHECK.
+			// Never retain a key that DROP CONSTRAINT may have removed.
+			if spec.Constraint != nil && strings.EqualFold(spec.Constraint.Name, "PRIMARY") {
+				table.PrimaryKey = nil
+			}
 		case pcast.AlterTableDropPrimaryKey:
 			table.PrimaryKey = nil
 		case pcast.AlterTableRenameIndex:

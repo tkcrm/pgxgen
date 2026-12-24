@@ -176,6 +176,14 @@ contain distinct, nonblank column names in parameter order. Use only one of
 the two settings. The list excludes every key from update assignments.
 The CRUD guide includes a join table example under **Composite keys**.
 
+To read the declared primary key from migrations, set
+`tables.<table>.infer_primary_key: true` or enable
+`defaults.crud.infer_primary_key: true` for the schema. The default is
+`false`. An explicit key takes priority. A table-level `false` opts out of
+an inherited setting for filter-only methods. Inferred columns behave like
+`primary_columns`. Check the resolved order with `pgxgen validate` before
+regenerating. See **Use the declared primary key** in the CRUD guide.
+
 pgxgen rejects unfiltered writes, including soft deletes, after merging
 defaults. To authorize a write to every row, set `allow_all_rows: true` on
 the individual table's `update` or `delete` method. The option is unavailable

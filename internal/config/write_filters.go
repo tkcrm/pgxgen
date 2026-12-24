@@ -25,23 +25,32 @@ func (p *WritePermission) UnmarshalYAML(node *yaml.Node) error {
 // generation. Raw conditions are checked for presence only.
 func (cfg *V2Config) ValidateWriteFilters() error {
 	for _, schema := range cfg.Schemas {
-		if schema.Defaults != nil && schema.Defaults.Crud != nil {
-			methods := schema.Defaults.Crud.Methods
-			for _, name := range slices.Sorted(maps.Keys(methods)) {
-				if m := methods[name]; m != nil && m.AllowAllRows != nil {
-					return fmt.Errorf("schema %q: defaults.crud.methods.%s.allow_all_rows is only allowed on a table's update or delete method", schema.Name, name)
-				}
+		if err := schema.ValidateWriteFilters(); err != nil {
+			return fmt.Errorf("schema %q: %w", schema.Name, err)
+		}
+	}
+	return nil
+}
+
+// ValidateWriteFilters requires actual predicates, independent of the source
+// of a key. Requesting inference does not authorize an unfiltered write.
+func (schema *SchemaConfig) ValidateWriteFilters() error {
+	if schema.Defaults != nil && schema.Defaults.Crud != nil {
+		methods := schema.Defaults.Crud.Methods
+		for _, name := range slices.Sorted(maps.Keys(methods)) {
+			if m := methods[name]; m != nil && m.AllowAllRows != nil {
+				return fmt.Errorf("defaults.crud.methods.%s.allow_all_rows is only allowed on a table's update or delete method", name)
 			}
 		}
-		for _, tableName := range slices.Sorted(maps.Keys(schema.Tables)) {
-			table := schema.Tables[tableName]
-			if table.Crud == nil {
-				continue
-			}
-			for _, name := range slices.Sorted(maps.Keys(table.Crud.Methods)) {
-				if err := validateWriteFilter(table, name, table.Crud.Methods[name]); err != nil {
-					return fmt.Errorf("schema %q: tables.%s.crud.methods.%s: %w", schema.Name, tableName, name, err)
-				}
+	}
+	for _, tableName := range slices.Sorted(maps.Keys(schema.Tables)) {
+		table := schema.Tables[tableName]
+		if table.Crud == nil {
+			continue
+		}
+		for _, name := range slices.Sorted(maps.Keys(table.Crud.Methods)) {
+			if err := validateWriteFilter(table, name, table.Crud.Methods[name]); err != nil {
+				return fmt.Errorf("tables.%s.crud.methods.%s: %w", tableName, name, err)
 			}
 		}
 	}

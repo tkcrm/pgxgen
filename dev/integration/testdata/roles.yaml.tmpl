@@ -30,7 +30,7 @@ schemas:
       crud: {exclude_table_name: true}
     tables:
       user_roles:
-        primary_columns: [user_id, role_id]
+        infer_primary_key: true
         soft_delete: {column: deleted_at}
         crud:
           methods:

@@ -60,9 +60,6 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := o.cfg.ValidateWriteFilters(); err != nil {
-		return nil, err
-	}
 	if o.cfg.Version != "2" || len(o.cfg.Schemas) == 0 {
 		return nil, errors.New("version 2 requires at least one entry in schemas")
 	}
@@ -153,7 +150,7 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 			}
 		}
 		if selected.Sqlc != nil {
-			input.sqlc, err = sqlcgen.PrepareTables(o.configDir, s, input.tables, opts.DryRun)
+			input.sqlc, err = sqlcgen.PrepareTables(o.configDir, input.schema, input.tables, opts.DryRun)
 			if err != nil {
 				return nil, fmt.Errorf("schema %q: sqlc: %w", s.Name, err)
 			}

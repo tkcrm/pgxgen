@@ -270,6 +270,9 @@ func convertSqliteCreateTable(n sqliteparser.ICreate_table_stmtContext) (*sqlite
 		}
 	}
 
+	if primaryKeys > 1 && ct.PrimaryKey != nil {
+		ct.PrimaryKey.Unresolved = "multiple PRIMARY KEY declarations"
+	}
 	if autoIncrement {
 		if primaryKeys != 1 {
 			return nil, fmt.Errorf("%s: multiple PRIMARY KEY constraints with AUTOINCREMENT", ct.Name)
@@ -359,7 +362,8 @@ func sqliteProcessColumnConstraint(col *catalog.Column, c *sqliteparser.Column_c
 }
 
 // SQLite permits parentheses and collations around a key column.
-func sqlitePrimaryKeyName(idx sqliteparser.IIndexed_columnContext) string {
+func sqlitePrimaryKeyName(idx sqliteparser.IIndexed_columnContext) (string, bool) {
+	collated := idx.Collation_name() != nil
 	var node antlr.Tree = idx.Column_name()
 	if node == nil {
 		node = idx.Expr()
@@ -370,26 +374,27 @@ func sqlitePrimaryKeyName(idx sqliteparser.IIndexed_columnContext) string {
 			node = value.Any_name()
 		case *sqliteparser.Any_nameContext:
 			if value.Any_name() == nil {
-				return sqliteIdentifier(value.GetText())
+				return sqliteIdentifier(value.GetText()), collated
 			}
 			node = value.Any_name()
 		case *sqliteparser.Expr_qualified_column_nameContext:
 			if value.Table_name() != nil {
-				return value.GetText()
+				return value.GetText(), collated
 			}
 			node = value.Column_name()
 
 		case *sqliteparser.Expr_listContext:
 			if len(value.AllExpr()) != 1 {
-				return value.GetText()
+				return value.GetText(), collated
 			}
 			node = value.Expr(0)
 		case *sqliteparser.Expr_collateContext:
+			collated = true
 			node = value.Expr()
 		case *sqliteparser.Expr_literalContext:
-			return sqliteIdentifier(value.GetText())
+			return sqliteIdentifier(value.GetText()), collated
 		default:
-			return idx.GetText()
+			return idx.GetText(), collated
 		}
 	}
 }
@@ -404,13 +409,20 @@ func sqliteProcessTableConstraint(tc *sqliteparser.Table_constraintContext, ct *
 	if tc.PRIMARY_() != nil && tc.KEY_() != nil {
 		pk := &catalog.PrimaryKey{Name: constraintName}
 		for _, idx := range tc.AllIndexed_column() {
-			pk.Columns = append(pk.Columns, sqlitePrimaryKeyName(idx))
+			name, collated := sqlitePrimaryKeyName(idx)
+			pk.Columns = append(pk.Columns, name)
+			if collated {
+				// A NOCASE column with a BINARY primary key can contain both
+				// 'x' and 'X', which a plain column equality would both match.
+				pk.Unresolved = fmt.Sprintf("PRIMARY KEY column %q has an explicit COLLATE clause", name)
+			}
 		}
 		ct.PrimaryKey = pk
 		// Mark columns as NOT NULL and IsPrimary
-		for _, pkCol := range pk.Columns {
+		for i, pkCol := range pk.Columns {
 			for _, col := range ct.Columns {
 				if sqliteIdentifierEqual(col.Name, pkCol) {
+					pk.Columns[i] = col.Name
 					col.NotNull = true
 					col.IsPrimary = true
 				}

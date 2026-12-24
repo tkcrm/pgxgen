@@ -375,6 +375,11 @@
           "additionalProperties": false,
           "description": "Default CRUD generation settings inherited by every table.",
           "properties": {
+            "infer_primary_key": {
+              "type": "boolean",
+              "default": false,
+              "description": "Infer primary_columns from the declared PRIMARY KEY for get, update and delete unless the table overrides this option or supplies an explicit key."
+            },
             "auto_clean": {
               "type": "boolean",
               "description": "Track generated SQL and Go files and remove obsolete unchanged outputs on later successful runs. Defaults to false. Preview with pgxgen generate --dry-run."
@@ -411,6 +416,10 @@
       "description": "Per-table overrides. Anything omitted here is inherited from the schema's `defaults`.",
       "not": { "required": ["primary_column", "primary_columns"] },
       "properties": {
+        "infer_primary_key": {
+          "type": "boolean",
+          "description": "Override defaults.crud.infer_primary_key for this table. Explicit primary_column or primary_columns takes precedence. Set false and omit explicit keys for filter-only methods."
+        },
         "primary_columns": {
           "type": "array",
           "minItems": 1,
@@ -496,7 +505,7 @@
         "allow_all_rows": {
           "type": "boolean",
           "default": false,
-          "description": "Permit a table's update or delete method to write every row when it has no primary_column, primary_columns, where or where_additional filter. Existing filters still apply. Unavailable in defaults."
+          "description": "Permit a table's update or delete method to write every row when it has no explicit key, inferred key, where or where_additional filter. Existing filters still apply. Unavailable in defaults."
         },
         "name": {
           "type": "string",

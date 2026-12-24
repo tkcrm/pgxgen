@@ -15,10 +15,18 @@ import (
 
 // PostgreSQL represents RENAME separately from the other ALTER TABLE commands.
 func (p *postgresParser) handleRename(cat *catalog.Catalog, n *pg.RenameStmt) error {
+	if n.GetRenameType() == pg.ObjectType_OBJECT_SCHEMA {
+		p.invalidateSchemaKeys(cat, n.Subname, "ALTER SCHEMA RENAME")
+		return nil
+	}
 	if n == nil || n.Relation == nil {
 		return nil
 	}
 	schema := cmp.Or(n.Relation.Schemaname, cat.DefaultSchema)
+	if n.RenameType == pg.ObjectType_OBJECT_INDEX {
+		p.renameKeyIndex(cat, schema, n.Relation.Relname, n.Newname)
+		return nil
+	}
 	table := p.findTable(cat, schema, n.Relation.Relname)
 	if table == nil {
 		return nil
@@ -27,6 +35,11 @@ func (p *postgresParser) handleRename(cat *catalog.Catalog, n *pg.RenameStmt) er
 	// Oliphant has already folded unquoted identifiers to lower case.
 	equal := func(a, b string) bool { return a == b }
 	switch n.RenameType {
+	case pg.ObjectType_OBJECT_TABCONSTRAINT:
+		if p.primaryKeyMatches(table.PrimaryKey, n.Subname) {
+			table.PrimaryKey.Name = n.Newname
+		}
+		return nil
 	case pg.ObjectType_OBJECT_TABLE:
 		cat.RenameTable(table, n.Newname, equal)
 	case pg.ObjectType_OBJECT_COLUMN:

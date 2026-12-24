@@ -36,13 +36,19 @@ func (o *Orchestrator) ValidateContext(ctx context.Context) error {
 }
 
 func (o *Orchestrator) validateSchema(ctx context.Context, in *schemaInput, check *validator.Validate, opts GenerateOpts, constGen *constants.Generator) error {
+	in.tables = in.schema.ResolvedTables()
+	if err := o.resolvePrimaryKeys(ctx, in); err != nil {
+		return err
+	}
 	s := in.schema
+	if err := s.ValidateWriteFilters(); err != nil {
+		return err
+	}
 	eng, err := engine.New(s.Engine)
 	if err != nil {
 		return err
 	}
 	in.generator = crud.New(eng, s.Renames(), o.crudTemplateDir())
-	in.tables = s.ResolvedTables()
 	for _, settings := range in.tables {
 		key := settings.Key
 		if err := ctx.Err(); err != nil {
