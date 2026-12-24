@@ -107,12 +107,15 @@ with the pgxgen skill. Keep them readable outside the repository. Update
 - When editing CRUD, test placeholders, soft delete and empty filters across
   all three engines. Verify that an OR condition cannot bypass a primary key
   or soft-delete predicate. Built-in read templates use `TemplateData.ReadWhere`.
-- Parse each schema once. Write CRUD, custom SQL and models before invoking
-  sqlc. Collect constants across schemas and write each package once. Preserve
-  deterministic ordering, original SQL names and handwritten files.
-- Use `PrepareResult` and `WriteResults` for pgxgen output. A dry run previews
-  file actions and skips sqlc. Run real generation in a scratch module to
-  verify query compilation.
+- Parse each schema once. Render CRUD, custom SQL and models in memory.
+  Collect constants across schemas and write each package once. Run sqlc
+  in a private workspace with the rendered queries and handwritten inputs.
+  Preserve deterministic ordering, original SQL names and handwritten files.
+- Use `PrepareResult` for every generated file, including sqlc output.
+  Call `WriteResultsContext` once after all requested stages succeed so a
+  write failure or cancellation can roll back earlier replacements. A dry
+  run previews file actions and skips sqlc. Run real generation in a scratch
+  module to verify query compilation.
 - pgxgen runs its embedded `github.com/sqlc-dev/sqlc/pkg/cli` in a child
   process so sqlc errors cannot skip cleanup. A standalone installation is
   unnecessary. Set `sqlc.keep_generated_config: true` to inspect the snapshot

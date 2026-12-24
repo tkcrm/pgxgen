@@ -2,70 +2,65 @@ package codegen
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+
+	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 )
 
 // WriteResults writes generation results to disk.
 // If dryRun is true, prints diffs to stdout without writing.
 func WriteResults(results []GenerationResult, dryRun bool) error {
-	for _, r := range results {
-		if r.Action == ActionUnchanged {
-			continue
-		}
+	return WriteResultsContext(context.Background(), results, dryRun)
+}
 
-		if dryRun {
-			printDiff(r)
-			continue
-		}
-
-		switch r.Action {
-		case ActionCreate, ActionUpdate:
-			dir := filepath.Dir(r.Path)
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return fmt.Errorf("create dir %s: %w", dir, err)
-			}
-			if err := os.WriteFile(r.Path, r.Content, 0o644); err != nil {
-				return fmt.Errorf("write file %s: %w", r.Path, err)
-			}
-		case ActionDelete:
-			if err := os.Remove(r.Path); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("delete file %s: %w", r.Path, err)
-			}
-		}
+func WriteResultsContext(ctx context.Context, results []GenerationResult, dryRun bool) error {
+	if !dryRun {
+		return applyResults(ctx, results, os.Rename)
 	}
-
+	for _, r := range results {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if r.readErr != nil {
+			return r.readErr
+		}
+		printDiff(r)
+	}
 	return nil
 }
 
 // PrepareResult creates a GenerationResult by comparing new content with existing file.
 func PrepareResult(path string, content []byte) GenerationResult {
-	existing, err := os.ReadFile(path)
+	result := GenerationResult{Path: path, Content: content, Action: ActionCreate}
+	dest, err := outputpath.Resolve("", path)
 	if err != nil {
-		// File doesn't exist — create
-		return GenerationResult{
-			Path:    path,
-			Content: content,
-			Action:  ActionCreate,
-		}
+		result.readErr = err
+		return result
 	}
-
-	if bytes.Equal(existing, content) {
-		return GenerationResult{
-			Path:     path,
-			Content:  content,
-			Existing: existing,
-			Action:   ActionUnchanged,
-		}
+	result.dest = dest
+	info, err := os.Stat(dest)
+	if errors.Is(err, os.ErrNotExist) {
+		return result
 	}
-
-	return GenerationResult{
-		Path:     path,
-		Content:  content,
-		Existing: existing,
-		Action:   ActionUpdate,
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("output %q is not a regular file", path)
 	}
+	if err == nil {
+		result.Existing, err = os.ReadFile(dest)
+	}
+	if err != nil {
+		result.readErr = err
+		return result
+	}
+	result.original = info
+	result.Action = ActionUpdate
+	if bytes.Equal(result.Existing, content) {
+		result.Action = ActionUnchanged
+	}
+	return result
 }
 
 func printDiff(r GenerationResult) {

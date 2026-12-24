@@ -64,8 +64,25 @@ flags work on the generation subcommands.
 | `pgxgen generate models` | Write the Go models defined by `models` |
 | `pgxgen generate constants` | Write typed SQL names |
 
-pgxgen reads each schema once, writes queries and models, then runs sqlc.
-It collects constants across schemas sharing an output directory.
+pgxgen reads each schema once and prepares queries, models and constants
+in memory. It collects constants across schemas sharing an output directory.
+For full generation, sqlc compiles the new queries together with handwritten
+SQL in a private workspace. pgxgen waits for every schema to succeed before
+publishing any generated SQL or Go files. Unchanged files keep their timestamps.
+
+Before replacing files, pgxgen prepares new content and backups in private
+`.pgxgen-write-*` directories beside the destinations. Each file is replaced
+separately. A write failure or cancellation triggers rollback in reverse
+order. Avoid concurrent edits or running two generators in the same project.
+If a detected edit prevents rollback, pgxgen keeps the backup and reports
+its path.
+
+A forced termination or power loss can interrupt these steps. After stopping
+all generators, compare files in each remaining `.pgxgen-write-*/before/`
+with their counterparts in the parent output directory. Restore affected
+files from these copies or version control, check for newly created files,
+then rerun generation. Remove leftover temporary directories only after
+verifying the project.
 
 | File | Location |
 | --- | --- |

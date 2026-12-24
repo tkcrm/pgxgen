@@ -1,5 +1,7 @@
 package codegen
 
+import "os"
+
 // Action represents what happened to a file.
 type Action string
 
@@ -16,4 +18,7 @@ type GenerationResult struct {
 	Content  []byte
 	Existing []byte // nil if new file
 	Action   Action
+	dest     string
+	original os.FileInfo
+	readErr  error
 }

@@ -75,10 +75,8 @@ func newTestConfig(withSqlc bool) *config.V2Config {
 	return cfg
 }
 
-// TestGenerate_CrudWrittenBeforeSqlc is the regression test for the bug
-// where sqlc was invoked before CRUD SQL files reached disk. With the
-// fix, Generate writes CRUD results before running sqlc, so sqlc finds
-// its inputs on a fresh project (no pre-existing query directories).
+// sqlc must see the staged queries even on a fresh project without
+// pre-existing query directories.
 func TestGenerate_CrudWrittenBeforeSqlc(t *testing.T) {
 	tmp, configPath := setupTestProject(t)
 	cfg := newTestConfig(true)
