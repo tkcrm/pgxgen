@@ -120,6 +120,20 @@ For both modes, provide a
 single v1 document with at least one entry in `sqlc` or `generate.models`.
 Each entry needs a `schema_dir`. Older files can omit `version`.
 
+Without `--sqlc-config`, pgxgen looks for `sqlc.yaml` next to the pgxgen
+config. A missing default file is optional. An explicit path must be nonempty
+and readable. Relative paths inside each YAML file use that file's directory.
+
+Migration matches each `schema_dir` to a sqlc v2 `schema`. Each sqlc query
+directory needs a table in v1, even for handwritten SQL. Add a table with
+an `output_dir` and no CRUD methods for handwritten queries. If several sqlc
+entries use one schema, set each table's v1 `crud.tables.<table>.output_dir`
+to the matching `queries` directory. Entries for the same schema must agree
+on the engine, Go defaults and overrides. Separate output packages can have
+different `query_parameter_limit` values. Migration stops before backup on
+invalid or ambiguous inputs and settings that v2 cannot represent, such as
+a Go package name different from its output directory name.
+
 Use `--in-place` on the original file. If you use a symlink, pass the path
 to its target. pgxgen checks the converted settings, saves the exact v1 bytes
 as `pgxgen.yaml.v1.bak`, then replaces the original with a temporary file

@@ -115,35 +115,6 @@ type v1GenerateModelsConfig struct {
 	EmitPointersForNull bool   `yaml:"emit_pointers_for_null"`
 }
 
-type v1SqlcConfig struct {
-	Version string `yaml:"version"`
-	SQL     []struct {
-		Schema  string `yaml:"schema"`
-		Queries string `yaml:"queries"`
-		Engine  string `yaml:"engine"`
-		Gen     struct {
-			Go struct {
-				SqlPackage               string `yaml:"sql_package"`
-				Out                      string `yaml:"out"`
-				EmitInterface            bool   `yaml:"emit_interface"`
-				EmitJsonTags             bool   `yaml:"emit_json_tags"`
-				EmitDbTags               bool   `yaml:"emit_db_tags"`
-				EmitEmptySlices          bool   `yaml:"emit_empty_slices"`
-				EmitResultStructPointers bool   `yaml:"emit_result_struct_pointers"`
-				EmitEnumValidMethod      bool   `yaml:"emit_enum_valid_method"`
-				EmitAllEnumValues        bool   `yaml:"emit_all_enum_values"`
-				QueryParameterLimit      *int   `yaml:"query_parameter_limit,omitempty"`
-			} `yaml:"go"`
-		} `yaml:"gen"`
-	} `yaml:"sql"`
-	Overrides *struct {
-		Go *struct {
-			Rename    map[string]string `yaml:"rename,omitempty"`
-			Overrides []map[string]any  `yaml:"overrides,omitempty"`
-		} `yaml:"go,omitempty"`
-	} `yaml:"overrides,omitempty"`
-}
-
 // --- Migration logic ---
 
 // MigrateV1ToV2 reads v1 pgxgen.yaml and optionally sqlc.yaml, returns v2 YAML.
@@ -153,11 +124,11 @@ func MigrateV1ToV2(pgxgenPath, sqlcPath string) ([]byte, error) {
 		return nil, fmt.Errorf("read pgxgen config: %w", err)
 	}
 
-	return ConvertV1ToV2(pgxgenData, sqlcPath)
+	return ConvertV1ToV2(pgxgenData, pgxgenPath, sqlcPath)
 }
 
 // ConvertV1ToV2 converts the same bytes that will be saved as the v1 backup.
-func ConvertV1ToV2(pgxgenData []byte, sqlcPath string) ([]byte, error) {
+func ConvertV1ToV2(pgxgenData []byte, pgxgenPath, sqlcPath string) ([]byte, error) {
 	var v1 v1Pgxgen
 	decoder := yaml.NewDecoder(bytes.NewReader(pgxgenData))
 	if err := decoder.Decode(&v1); err != nil {
@@ -194,22 +165,10 @@ func ConvertV1ToV2(pgxgenData []byte, sqlcPath string) ([]byte, error) {
 		}
 	}
 
-	var sqlcCfg *v1SqlcConfig
-	if sqlcPath != "" {
-		if data, err := os.ReadFile(sqlcPath); err == nil {
-			var sc v1SqlcConfig
-			if yaml.Unmarshal(data, &sc) == nil {
-				sqlcCfg = &sc
-			}
-		}
-	}
-
 	v2 := &V2Config{Version: "2"}
-
 	for _, item := range v1.Sqlc {
-		v2.Schemas = append(v2.Schemas, migrateSchemaFromV1(*item, sqlcCfg))
+		v2.Schemas = append(v2.Schemas, migrateSchemaFromV1(*item))
 	}
-
 	for _, m := range v1.Generate.Models {
 		engine := cmp.Or(m.Engine, "postgresql")
 		v2.Schemas = append(v2.Schemas, SchemaConfig{
@@ -226,6 +185,12 @@ func ConvertV1ToV2(pgxgenData []byte, sqlcPath string) ([]byte, error) {
 				EmitPointersForNull: m.EmitPointersForNull,
 			},
 		})
+	}
+
+	if sqlcPath != "" {
+		if err := migrateSQLC(v2.Schemas, len(v1.Sqlc), pgxgenPath, sqlcPath); err != nil {
+			return nil, fmt.Errorf("migrate sqlc config %q: %w", sqlcPath, err)
+		}
 	}
 
 	if err := validator.New().Struct(v2); err != nil {
@@ -247,15 +212,10 @@ func ConvertV1ToV2(pgxgenData []byte, sqlcPath string) ([]byte, error) {
 	return out, nil
 }
 
-func migrateSchemaFromV1(item v1SqlcItem, sqlcCfg *v1SqlcConfig) SchemaConfig {
-	engine := "postgresql"
-	if sqlcCfg != nil && len(sqlcCfg.SQL) > 0 {
-		engine = sqlcCfg.SQL[0].Engine
-	}
-
+func migrateSchemaFromV1(item v1SqlcItem) SchemaConfig {
 	schema := SchemaConfig{
 		Name:      inferSchemaName(item.SchemaDir),
-		Engine:    engine,
+		Engine:    "postgresql",
 		SchemaDir: item.SchemaDir,
 	}
 
@@ -274,65 +234,8 @@ func migrateSchemaFromV1(item v1SqlcItem, sqlcCfg *v1SqlcConfig) SchemaConfig {
 			CustomTypes:           customTypes,
 			IncludeStructComments: item.SqlcModels.IncludeStructComments,
 		}
-		// Copy emit_json_tags/emit_db_tags from sqlc defaults to models
-		if sqlcCfg != nil && len(sqlcCfg.SQL) > 0 {
-			first := sqlcCfg.SQL[0].Gen.Go
-			schema.Models.EmitJsonTags = first.EmitJsonTags
-			schema.Models.EmitDbTags = first.EmitDbTags
-		}
 	}
-
-	if sqlcCfg != nil && len(sqlcCfg.SQL) > 0 {
-		first := sqlcCfg.SQL[0].Gen.Go
-		schema.Sqlc = &SqlcConfig{
-			Defaults: &SqlcDefaultsConfig{
-				SqlPackage:               first.SqlPackage,
-				EmitInterface:            first.EmitInterface,
-				EmitJsonTags:             first.EmitJsonTags,
-				EmitDbTags:               first.EmitDbTags,
-				EmitEmptySlices:          first.EmitEmptySlices,
-				EmitResultStructPointers: first.EmitResultStructPointers,
-				EmitEnumValidMethod:      first.EmitEnumValidMethod,
-				EmitAllEnumValues:        first.EmitAllEnumValues,
-			},
-		}
-		if sqlcCfg.Overrides != nil && sqlcCfg.Overrides.Go != nil {
-			overrides := &SqlcOverridesConfig{}
-			if sqlcCfg.Overrides.Go.Rename != nil {
-				overrides.Rename = sqlcCfg.Overrides.Go.Rename
-			}
-			// Parse type and column overrides from the overrides array
-			for _, entry := range sqlcCfg.Overrides.Go.Overrides {
-				if col, ok := entry["column"]; ok {
-					co := SqlcColumnOverride{Column: fmt.Sprintf("%v", col)}
-					if v, ok := entry["go_type"]; ok {
-						co.GoType = v
-					}
-					if v, ok := entry["go_struct_tag"]; ok {
-						co.GoStructTag = fmt.Sprintf("%v", v)
-					}
-					overrides.Columns = append(overrides.Columns, co)
-				} else if dbType, ok := entry["db_type"]; ok {
-					to := SqlcTypeOverride{
-						DbType: fmt.Sprintf("%v", dbType),
-						GoType: entry["go_type"],
-					}
-					if v, ok := entry["nullable"]; ok {
-						if b, ok := v.(bool); ok {
-							to.Nullable = b
-						}
-					}
-					overrides.Types = append(overrides.Types, to)
-				}
-			}
-			schema.Sqlc.Overrides = overrides
-		}
-	}
-
-	queriesDirPrefix, outputDirPrefix := detectPrefixes(item, sqlcCfg)
 	schema.Defaults = &DefaultsConfig{
-		QueriesDirPrefix: queriesDirPrefix,
-		OutputDirPrefix:  outputDirPrefix,
 		Crud: &CrudDefaultsConfig{
 			AutoClean:        item.CrudParams.AutoRemoveGeneratedFiles,
 			ExcludeTableName: item.CrudParams.ExcludeTableNameFromMethods,
@@ -343,33 +246,18 @@ func migrateSchemaFromV1(item v1SqlcItem, sqlcCfg *v1SqlcConfig) SchemaConfig {
 		schema.Defaults.Crud.Methods = migrateMethodsMap(item.CrudParams.Default.Methods)
 	}
 
-	// Build query_parameter_limit map from sqlc SQL entries (queries dir → limit)
-	qplMap := make(map[string]*int)
-	if sqlcCfg != nil {
-		for _, sqlEntry := range sqlcCfg.SQL {
-			if sqlEntry.Gen.Go.QueryParameterLimit != nil {
-				qplMap[sqlEntry.Queries] = sqlEntry.Gen.Go.QueryParameterLimit
-			}
-		}
-	}
-
 	schema.Tables = make(map[string]TableConfig, len(item.CrudParams.Tables))
 	for tableName, tableParams := range item.CrudParams.Tables {
-		tc := TableConfig{PrimaryColumn: tableParams.PrimaryColumn}
+		tc := TableConfig{PrimaryColumn: tableParams.PrimaryColumn, QueriesDir: tableParams.OutputDir}
 		if tableParams.Methods != nil {
 			tc.Crud = &TableCrudConfig{Methods: migrateMethodsMap(tableParams.Methods)}
-		}
-		// Check if this table's queries dir has a query_parameter_limit
-		if tableParams.OutputDir != "" {
-			if qpl, ok := qplMap[tableParams.OutputDir]; ok {
-				tc.Sqlc = &TableSqlcConfig{QueryParameterLimit: qpl}
-			}
 		}
 		schema.Tables[tableName] = tc
 	}
 
 	for tableName, constItem := range item.GoConstants.Tables {
 		tc := schema.Tables[tableName]
+		tc.OutputDir = constItem.OutputDir
 		includeColumns := constItem.IncludeColumnNames
 		tc.Constants = &TableConstantsConfig{IncludeColumnNames: &includeColumns}
 		schema.Tables[tableName] = tc
@@ -401,22 +289,6 @@ func migrateMethodsMap(methods map[string]v1Method) map[string]*MethodConfig {
 		result[methodType] = mc
 	}
 	return result
-}
-
-func detectPrefixes(item v1SqlcItem, sqlcCfg *v1SqlcConfig) (string, string) {
-	var queriesDirPrefix, outputDirPrefix string
-	for _, tableParams := range item.CrudParams.Tables {
-		if tableParams.OutputDir != "" {
-			queriesDirPrefix = filepath.Dir(tableParams.OutputDir)
-			break
-		}
-	}
-	if sqlcCfg != nil && len(sqlcCfg.SQL) > 0 {
-		if out := sqlcCfg.SQL[0].Gen.Go.Out; out != "" {
-			outputDirPrefix = filepath.Dir(out)
-		}
-	}
-	return queriesDirPrefix, outputDirPrefix
 }
 
 func inferSchemaName(schemaDir string) string {
