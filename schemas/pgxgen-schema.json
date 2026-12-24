@@ -189,6 +189,33 @@
       "additionalProperties": false,
       "description": "Settings for the temporary configuration and the embedded sqlc generator.",
       "properties": {
+        "packages": {
+          "type": "array",
+          "description": "Route SQL query sources to Go packages independently of table CRUD.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["queries", "output_dir"],
+            "properties": {
+              "queries": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Directories, files or globs containing sqlc queries.",
+                "items": { "type": "string", "pattern": "\\S" }
+              },
+              "output_dir": {
+                "type": "string",
+                "pattern": "\\S",
+                "description": "Go package output directory."
+              },
+              "query_parameter_limit": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Override sqlc.defaults.query_parameter_limit for this package."
+              }
+            }
+          }
+        },
         "keep_generated_config": {
           "type": "boolean",
           "default": false,

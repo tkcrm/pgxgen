@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
@@ -16,31 +17,55 @@ import (
 // PreparedConfig groups packages before compilation. SelectQueries freezes
 // their inputs once all schemas have registered their SQL outputs.
 type PreparedConfig struct {
-	cfg          *sqlcConfig
-	schema       *config.SchemaConfig
-	sourceTables map[string]config.TableSettings
+	cfg     *sqlcConfig
+	schema  *config.SchemaConfig
+	sources map[string]queryRoute
 }
 
 // Prepare checks package grouping and resolves imports for a full run.
 func Prepare(configDir string, s *config.SchemaConfig, dryRun bool) (*PreparedConfig, error) {
-	return PrepareTables(configDir, s, s.ResolvedTables(), dryRun)
+	return PrepareTables(configDir, s, s.ResolvedTables(), dryRun, nil)
 }
 
 // PrepareTables accepts the same table settings used by the other generators.
 // A preview groups packages without resolving module imports.
-func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.TableSettings, dryRun bool) (*PreparedConfig, error) {
-	cfg, err := buildConfig(configDir, s, tables, dryRun)
+func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.TableSettings, dryRun bool, planned QueryOverlay) (*PreparedConfig, error) {
+	dir, err := filepath.Abs(configDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve config directory: %w", err)
+	}
+	routes, err := queryRoutes(dir, s, tables)
 	if err != nil {
 		return nil, err
 	}
-	owners := make(map[string]config.TableSettings)
-	for _, table := range tables {
-		source := relFromPgxgenDir(table.QueriesDir)
-		if _, ok := owners[source]; !ok {
-			owners[source] = table
+	// Source discovery and sqlc both glob absolute paths. A metacharacter
+	// in the project prefix could silently select an unrelated directory.
+	if len(routes) > 0 && strings.ContainsAny(dir, "*?[") {
+		return nil, fmt.Errorf("sqlc requires a config directory without glob characters (* ? [), got %q", dir)
+	}
+	// An empty default directory declares no package. Do not require a
+	// models import (or a go.mod) until an input actually exists.
+	if len(routes) == 1 && routes[0].optional && len(s.CustomQueries) == 0 {
+		files, err := planned.files(dir, queryPaths{routes[0].source})
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("defaults.queries_dir: %w", err)
+		}
+		if len(files) == 0 {
+			routes = nil
 		}
 	}
-	return &PreparedConfig{cfg: cfg, schema: s, sourceTables: owners}, nil
+	cfg, err := buildConfig(dir, s, routes, dryRun)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[string]queryRoute)
+	for _, route := range routes {
+		source := relFromPgxgenDir(route.source)
+		if _, ok := owners[source]; !ok {
+			owners[source] = route
+		}
+	}
+	return &PreparedConfig{cfg: cfg, schema: s, sources: owners}, nil
 }
 
 // Output describes a grouped sqlc package before query compilation.
@@ -86,24 +111,32 @@ func (p *PreparedConfig) SelectQueries(ctx context.Context, configDir string, pl
 	if err != nil {
 		return err
 	}
+	owners := make(map[string]string)
+	seen := make(queryFiles)
 	entries := p.cfg.SQL[:0]
 	for _, entry := range p.cfg.SQL {
 		for _, source := range entry.Queries {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			table := p.sourceTables[source]
+			route := p.sources[source]
 			files, err := planned.files(dir, queryPaths{source})
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("table %q (%q): %w", table.Key, table.QueriesDir, err)
+				return fmt.Errorf("%s (%q): %w", route.owner, route.source, err)
 			}
 			if len(files) == 0 {
+				// A fixed defaults.queries_dir can be empty when custom
+				// queries live elsewhere, or after the last one is removed.
+				if route.optional {
+					entry.filtered = true
+					continue
+				}
 				matches, err := removed.match(resolveDir(dir, source), false)
 				if err != nil {
-					return fmt.Errorf("table %q (%q): %w", table.Key, table.QueriesDir, err)
+					return fmt.Errorf("%s (%q): %w", route.owner, route.source, err)
 				}
 				if len(matches) == 0 {
-					return fmt.Errorf("table %q: no SQL queries found or planned for %q", table.Key, table.QueriesDir)
+					return fmt.Errorf("%s: no SQL queries found or planned for %q", route.owner, route.source)
 				}
 			}
 			for _, file := range files {
@@ -114,7 +147,12 @@ func (p *PreparedConfig) SelectQueries(ctx context.Context, configDir string, pl
 				if err != nil {
 					return err
 				}
-				if stale[dest] {
+				// Keep the spelling used by the rendering overlay when a
+				// directory entry was discovered through a case alias.
+				if key := planned.alias(dest); key != dest {
+					dest, file = key, key
+				}
+				if stale[removed.alias(dest)] {
 					// An input alias would be left dangling after cleanup.
 					info, err := os.Lstat(file)
 					if err != nil {
@@ -125,33 +163,37 @@ func (p *PreparedConfig) SelectQueries(ctx context.Context, configDir string, pl
 					}
 					continue
 				}
-				if _, generated := planned[dest]; generated {
-					// An empty template leaves existing SQL untouched. Remember
-					// which inputs depend entirely on this run's rendered SQL.
-					if _, err := os.Stat(dest); errors.Is(err, os.ErrNotExist) {
-						if entry.plannedOnly == nil {
-							entry.plannedOnly = make(map[string]bool)
-						}
-						entry.plannedOnly[file] = true
-					} else if err != nil {
-						return err
+				info, err := os.Stat(dest)
+				_, generated := planned[dest]
+				if generated && errors.Is(err, os.ErrNotExist) {
+					// An empty template may omit a file planned for this run.
+					if entry.plannedOnly == nil {
+						entry.plannedOnly = make(map[string]bool)
 					}
-				} else if removed != nil {
-					info, err := os.Stat(dest)
-					if err != nil {
-						return err
-					}
+					entry.plannedOnly[file] = true
+				} else if err != nil {
+					return err
+				} else if !generated && checkAlias != nil {
 					if err := checkAlias(dest, info, "sqlc input"); err != nil {
 						return err
 					}
 				}
+				key := seen.key(dest, info)
+				if previous, found := owners[key]; found {
+					if previous != entry.Gen.Go.Out {
+						return fmt.Errorf("query file %q has conflicting destinations %q and %q", file, previous, entry.Gen.Go.Out)
+					}
+					entry.filtered = true
+					continue
+				}
+				owners[key] = entry.Gen.Go.Out
 				entry.selected = append(entry.selected, file)
 			}
 		}
 		if len(entry.selected) == 0 {
 			continue
 		}
-		entry.filtered = removed != nil
+		entry.filtered = entry.filtered || removed != nil
 		entries = append(entries, entry)
 	}
 	p.cfg.SQL = entries

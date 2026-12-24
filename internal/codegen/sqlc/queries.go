@@ -252,7 +252,29 @@ func (p queryPattern) matches(path, logical string) (bool, error) {
 	if ok, err := filepath.Match(p.logical, logical); ok || err != nil {
 		return ok, err
 	}
-	return filepath.Match(p.physical, path)
+	if ok, err := filepath.Match(p.physical, path); ok || err != nil {
+		return ok, err
+	}
+	// A directory registered as Q can also be addressed as q on a
+	// case-insensitive volume. Check its identity even for a future file.
+	if !strings.ContainsAny(p.physical, "*?[]") && sameFile(p.physical, path) {
+		return true, nil
+	}
+	dir := filepath.Dir(p.physical)
+	if strings.ContainsAny(dir, "*?[]") {
+		return false, nil
+	}
+	ok, err := filepath.Match(filepath.Base(p.physical), filepath.Base(path))
+	return ok && sameFile(dir, filepath.Dir(path)), err
+}
+
+func sameFile(a, b string) bool {
+	left, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	right, err := os.Stat(b)
+	return err == nil && os.SameFile(left, right)
 }
 
 // Existing files retain their spelling, including symlinks, and read

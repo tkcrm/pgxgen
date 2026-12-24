@@ -88,7 +88,7 @@ func (o *Orchestrator) validateSchema(ctx context.Context, in *schemaInput, chec
 			if err := o.checkDirectory(field, dir); err != nil {
 				return fmt.Errorf("custom_queries[%d] %q: %w", i, q.Name, err)
 			}
-			name := "custom_" + strings.ToLower(q.Name) + "_gen.sql"
+			name := q.Filename()
 			in.queries = append(in.queries, queryInput{custom: &q, path: filepath.Join(o.resolvePath(dir), name)})
 		}
 	}
