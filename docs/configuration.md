@@ -184,6 +184,14 @@ an inherited setting for filter-only methods. Inferred columns behave like
 `primary_columns`. Check the resolved order with `pgxgen validate` before
 regenerating. See **Use the declared primary key** in the CRUD guide.
 
+Enable `infer_write_columns: true` under `defaults.crud` or on a table to
+exclude database-assigned and computed values from inserts and updates.
+Updates also exclude declared and configured key columns. Set
+`skip_default_columns: true` separately to leave ordinary defaults to the
+database during insert. Both settings default to `false`. Table settings
+override the corresponding schema defaults independently. See **Infer write
+columns** in the CRUD guide for permitted overrides and batch behavior.
+
 pgxgen rejects unfiltered writes, including soft deletes, after merging
 defaults. To authorize a write to every row, set `allow_all_rows: true` on
 the individual table's `update` or `delete` method. The option is unavailable

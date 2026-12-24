@@ -124,6 +124,18 @@ func (o *Orchestrator) validateTable(in *schemaInput, settings config.TableSetti
 		if s.Defaults != nil {
 			defaults = s.Defaults.Crud
 		}
+		infer, skip := t.WriteColumnOptions(defaults)
+		if infer || skip {
+			for method := range t.Crud.Methods {
+				insert := method == "create" || method == "batch_create"
+				if insert || infer && (method == "update" || method == "delete" && t.SoftDelete != nil) {
+					if _, err := in.catalog.PrimaryKeyColumns(key); err != nil && !errors.Is(err, catalog.ErrNoPrimaryKey) {
+						return fmt.Errorf("cannot infer write columns: %w", err)
+					}
+					break
+				}
+			}
+		}
 		path := filepath.Join(o.resolvePath(queries), config.ParseTableKey(key).GoName()+"_gen.sql")
 		prepared, err := gen.PrepareMethods(key, table.Schema, t, defaults, columns)
 		if err != nil {

@@ -402,6 +402,16 @@
           "additionalProperties": false,
           "description": "Default CRUD generation settings inherited by every table.",
           "properties": {
+            "infer_write_columns": {
+              "type": "boolean",
+              "default": false,
+              "description": "Exclude computed and database-assigned columns from writes and primary keys from updates."
+            },
+            "skip_default_columns": {
+              "type": "boolean",
+              "default": false,
+              "description": "Omit ordinary defaulted columns on create and batch_create unless supplied by column_values on create."
+            },
             "infer_primary_key": {
               "type": "boolean",
               "default": false,
@@ -443,6 +453,14 @@
       "description": "Per-table overrides. Anything omitted here is inherited from the schema's `defaults`.",
       "not": { "required": ["primary_column", "primary_columns"] },
       "properties": {
+        "infer_write_columns": {
+          "type": "boolean",
+          "description": "Exclude computed and database-assigned columns from writes and primary keys from updates."
+        },
+        "skip_default_columns": {
+          "type": "boolean",
+          "description": "Omit ordinary defaulted columns on create and batch_create unless supplied by column_values on create."
+        },
         "infer_primary_key": {
           "type": "boolean",
           "description": "Override defaults.crud.infer_primary_key for this table. Explicit primary_column or primary_columns takes precedence. Set false and omit explicit keys for filter-only methods."

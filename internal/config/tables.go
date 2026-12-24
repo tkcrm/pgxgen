@@ -41,3 +41,18 @@ func (s *SchemaConfig) ResolvedTables() []TableSettings {
 	}
 	return tables
 }
+
+// WriteColumnOptions resolves each opt-in independently. A table can turn off
+// either inherited rule without affecting how the other one is applied.
+func (t TableConfig) WriteColumnOptions(defaults *CrudDefaultsConfig) (infer, skipDefaults bool) {
+	if defaults != nil {
+		infer, skipDefaults = defaults.InferWriteColumns, defaults.SkipDefaultColumns
+	}
+	if t.InferWriteColumns != nil {
+		infer = *t.InferWriteColumns
+	}
+	if t.SkipDefaultColumns != nil {
+		skipDefaults = *t.SkipDefaultColumns
+	}
+	return infer, skipDefaults
+}

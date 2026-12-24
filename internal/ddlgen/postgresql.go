@@ -3,6 +3,7 @@ package ddlgen
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
@@ -35,14 +36,19 @@ func (g postgresGenerator) Generate(cat *catalog.Catalog) (string, error) {
 		}
 		for _, table := range tables {
 			t := *table
-			if g.multiSchema {
+			lateColumn := slices.IndexFunc(t.Columns, func(col *catalog.Column) bool {
+				return col.Generated != nil && col.Generated.AfterTypeChange
+			})
+			// Even an inline self-reference may need a deferred UNIQUE.
+			if g.multiSchema || lateColumn >= 0 {
 				for _, fk := range t.ForeignKeys {
 					fmt.Fprintf(&deferred, "ALTER TABLE %s ADD %s;\n", g.qualified(t.Schema, t.Name), g.fkConstraintLine(fk))
 				}
 				t.ForeignKeys = nil
 			}
-			g.writeTable(&buf, &t)
-			g.writeIdentityChanges(&buf, &t)
+			if err := g.writeTable(&buf, &t, lateColumn); err != nil {
+				return "", err
+			}
 			g.writeIndexes(&buf, &t)
 			g.writeComments(&buf, &t)
 		}
@@ -105,13 +111,17 @@ func (g *postgresGenerator) writeEnums(buf *strings.Builder, schema *catalog.Sch
 	}
 }
 
-func (g *postgresGenerator) writeTable(buf *strings.Builder, table *catalog.Table) {
-	fmt.Fprintf(buf, "CREATE TABLE %s (\n", g.qualified(table.Schema, table.Name))
+func (g *postgresGenerator) writeTable(buf *strings.Builder, table *catalog.Table, deferred int) error {
+	target := g.qualified(table.Schema, table.Name)
+	fmt.Fprintf(buf, "CREATE TABLE %s (\n", target)
 
 	// Collect all lines (columns + constraints)
 	var lines []string
 
-	for _, col := range table.Columns {
+	for i, col := range table.Columns {
+		if deferred >= 0 && i > deferred && col.Generated == nil {
+			return fmt.Errorf("table %s: cannot preserve column order when adding generated column %q after ALTER TYPE before %q", target, table.Columns[deferred].Name, col.Name)
+		}
 		lines = append(lines, g.columnLine(col, table))
 	}
 
@@ -150,15 +160,29 @@ func (g *postgresGenerator) writeTable(buf *strings.Builder, table *catalog.Tabl
 		lines = append(lines, line)
 	}
 
-	for i, line := range lines {
+	if deferred == -1 {
+		deferred = len(lines)
+	}
+	for i, line := range lines[:deferred] {
 		buf.WriteString(line)
-		if i < len(lines)-1 {
+		if i < deferred-1 {
 			buf.WriteString(",")
 		}
 		buf.WriteString("\n")
 	}
 
 	buf.WriteString(");\n\n")
+	g.writeIdentityChanges(buf, table)
+	// Preserve column and sequence order. Install table-level constraints
+	// after all columns they can reference have been added.
+	for i := deferred; i < len(lines); i++ {
+		add := "ADD"
+		if i < len(table.Columns) {
+			add = "ADD COLUMN"
+		}
+		fmt.Fprintf(buf, "ALTER TABLE %s %s %s;\n\n", target, add, strings.TrimSpace(lines[i]))
+	}
+	return nil
 }
 
 func (g *postgresGenerator) columnLine(col *catalog.Column, table *catalog.Table) string {
@@ -166,7 +190,7 @@ func (g *postgresGenerator) columnLine(col *catalog.Column, table *catalog.Table
 	parts = append(parts, "    "+pgQuoteIdent(col.Name))
 
 	// Type with array dimensions — prefer FullType (includes length/precision)
-	typeName := cmp.Or(col.FullType, col.Type)
+	typeName := cmp.Or(col.SerialType, col.FullType, col.Type)
 	if col.Identity != nil && col.Identity.InitialType != "" {
 		typeName = col.Identity.InitialType
 	}
@@ -176,6 +200,9 @@ func (g *postgresGenerator) columnLine(col *catalog.Column, table *catalog.Table
 	}
 	parts = append(parts, typeName)
 
+	if col.Generated != nil {
+		parts = append(parts, generatedClause(col.Generated))
+	}
 	if col.Identity != nil {
 		parts = append(parts, postgresIdentity(col.Identity))
 	} else if col.NotNull {

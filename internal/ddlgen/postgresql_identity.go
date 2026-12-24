@@ -30,6 +30,17 @@ func postgresIdentity(id *catalog.Identity) string {
 
 func (g *postgresGenerator) writeIdentityChanges(buf *strings.Builder, table *catalog.Table) {
 	for _, col := range table.Columns {
+		if col.SerialType != "" {
+			// CREATE ... serial installs the sequence and NOT NULL. Replay
+			// later changes without losing the database-assigned default.
+			target := g.qualified(table.Schema, table.Name)
+			if col.FullType != col.SerialType {
+				fmt.Fprintf(buf, "ALTER TABLE %s ALTER COLUMN %s TYPE %s;\n\n", target, pgQuoteIdent(col.Name), col.FullType)
+			}
+			if !col.NotNull {
+				fmt.Fprintf(buf, "ALTER TABLE %s ALTER COLUMN %s DROP NOT NULL;\n\n", target, pgQuoteIdent(col.Name))
+			}
+		}
 		if col.Identity == nil {
 			continue
 		}

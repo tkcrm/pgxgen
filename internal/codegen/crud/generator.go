@@ -61,6 +61,7 @@ type Generator struct {
 	renames     naming.Renames
 	templateDir string
 	tableSchema string
+	table       *catalog.Table
 	unquoted    map[string]bool
 }
 
@@ -72,6 +73,7 @@ func New(eng engine.Engine, renames naming.Renames, templateDir string) *Generat
 // ForTable binds the catalog schema for qualified references. SQLite preserves
 // the spelling of unquoted renames, but sqlc folds only bare names.
 func (g Generator) ForTable(table *catalog.Table) *Generator {
+	g.table = table
 	g.unquoted = nil
 	g.tableSchema = ""
 	if table == nil {
@@ -216,14 +218,21 @@ func (g *Generator) buildTemplateData(
 	templateFile := methodName
 	var columns []string
 	switch methodName {
+	case "create", "update", "batch_create":
+		columns, err = g.writeColumns(id, methodName, tableConfig, defaultCrud, keys, skip, values)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	infer, _ := tableConfig.WriteColumnOptions(defaultCrud)
+	switch methodName {
 	case "create", "update":
 		data.OperationType = "exec"
 		if methodCfg.Returning != "" && g.eng.SupportsReturning() {
 			data.OperationType = "one"
 			data.Returning = id.projection(methodCfg.Returning)
 		}
-		columns = filterColumns(allColumns, skip)
-		if methodName == "update" && len(keys) > 0 {
+		if methodName == "update" && (len(keys) > 0 || infer) {
 			columns = filterColumns(columns, keys)
 			if err := id.validateUpdateValues(keys, columns, values); err != nil {
 				return nil, "", err
@@ -232,6 +241,15 @@ func (g *Generator) buildTemplateData(
 
 	case "delete":
 		if tableConfig.SoftDelete != nil {
+			if infer {
+				writable, err := g.writeColumns(id, "update", tableConfig, defaultCrud, keys, nil, nil)
+				if err != nil {
+					return nil, "", err
+				}
+				if !slices.Contains(writable, id.column(tableConfig.SoftDelete.Column)) {
+					return nil, "", fmt.Errorf("soft_delete.column %q is immutable with infer_write_columns", tableConfig.SoftDelete.Column)
+				}
+			}
 			templateFile = "soft_delete"
 		}
 
@@ -245,7 +263,6 @@ func (g *Generator) buildTemplateData(
 		if err := g.eng.CheckBatchCreate(engine.SQLOnly); err != nil {
 			return nil, "", err
 		}
-		columns = filterColumns(allColumns, skip)
 		// CopyFrom cannot execute expressions. Leave these columns to database defaults.
 		columns = filterColumns(columns, slices.Collect(maps.Keys(values)))
 

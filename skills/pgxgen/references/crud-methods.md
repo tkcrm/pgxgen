@@ -122,8 +122,79 @@ rendered SQL, handwritten queries or `custom_queries` for selectivity.
   for example `status: "'active'"`. Keep user input in query parameters.
 - For `create` and `update`, set `returning: "*"` or list the columns you want
   back. Without `returning`, both methods use `:exec`.
-- `batch_create` omits skipped columns and columns with fixed expressions.
-  Supply database defaults for those values.
+- By default, `batch_create` omits skipped columns and columns with fixed
+  expressions. Supply database defaults for those values.
+
+### Infer write columns
+
+Enable `infer_write_columns` to let the database supply generated values.
+Use the independent `skip_default_columns` option to omit ordinary defaults
+on insert. Both options default to `false`. Set them under `defaults.crud`
+or directly on a table. A table-level `false` disables the corresponding
+inherited setting.
+
+For example, suppose `bills` has a database-assigned `id`, a required
+`cost`, a computed `gross` and a `fee` with `DEFAULT 1`.
+
+```yaml
+defaults:
+  queries_dir: queries
+  crud:
+    infer_write_columns: true
+    skip_default_columns: true
+tables:
+  bills:
+    primary_column: id
+    crud:
+      methods:
+        create: {}
+        update: {}
+```
+
+Here `create` accepts only `cost`. The database supplies `id`, computes
+`gross` and assigns the default fee. The update sets `cost` and `fee`
+and filters by `id`. To supply the fee on insert too, set
+`skip_default_columns: false` on `bills`.
+
+With `infer_write_columns: true`, pgxgen uses the following rules.
+
+| Column | Insert | Update |
+| --- | --- | --- |
+| Computed expression, PostgreSQL `GENERATED ALWAYS AS IDENTITY` | Omitted, no override | Omitted |
+| PostgreSQL serial or `BY DEFAULT` identity, MySQL `AUTO_INCREMENT`, SQLite rowid alias | Omitted unless supplied in `column_values` | Omitted |
+| Other primary keys and configured key columns | Included unless skipped | Omitted |
+| Other columns | Included unless skipped | Included unless skipped |
+
+SQLite assigns rowids to single-column `INTEGER PRIMARY KEY` columns with
+or without `AUTOINCREMENT`. Inline `PRIMARY KEY DESC`, other type names
+such as `INT`, composite keys and `WITHOUT ROWID` tables do not have this
+behavior. In PostgreSQL, a manually supplied `DEFAULT nextval(...)` counts
+as an ordinary default.
+
+When restoring PostgreSQL DDL, `pgxgen schema` replays type changes to
+serial and identity columns in the original sequence context. It adds
+dependent computed columns after the type change, followed by table
+constraints. If an ordinary column follows such a computed column, the
+schema command stops to preserve column order. CRUD generation still uses
+the final catalog.
+
+Write inference leaves `WHERE` unchanged. Configure a key or filter as
+usual. Updates protect declared and configured keys even if they differ.
+An immutable column cannot be a soft-delete target. Custom templates
+receive the filtered `.Columns` and remain responsible for the SQL they emit.
+
+With either rule active for a method, `skip_columns` can omit additional
+inputs. A `column_values` entry for a skipped or immutable column is an
+error. On create it can supply a permitted override, for example
+`column_values: {fee: "42"}` even when ordinary defaults are skipped.
+Use only trusted SQL expressions. Batch creation accepts `skip_columns`
+and rejects `column_values` with either option enabled.
+
+The built-in single-row create uses `DEFAULT VALUES` in PostgreSQL and
+SQLite or `() VALUES ()` in MySQL when no input columns remain. Ensure the
+database can supply all required values. Built-in updates and batches
+require at least one writable column. Regenerate clients and check method
+signatures after enabling either option or changing the schema.
 
 ### Composite keys
 

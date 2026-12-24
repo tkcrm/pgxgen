@@ -87,23 +87,42 @@ func (g *sqliteGenerator) writeTable(buf *strings.Builder, table *catalog.Table)
 		buf.WriteString("\n")
 	}
 
-	buf.WriteString(");\n\n")
+	buf.WriteString(")")
+	var options []string
+	if table.WithoutRowID {
+		options = append(options, "WITHOUT ROWID")
+	}
+	if table.Strict {
+		options = append(options, "STRICT")
+	}
+	if len(options) > 0 {
+		buf.WriteByte(' ')
+		buf.WriteString(strings.Join(options, ", "))
+	}
+	buf.WriteString(";\n\n")
 }
 
 func (g *sqliteGenerator) columnLine(col *catalog.Column, table *catalog.Table) string {
 	var parts []string
 	parts = append(parts, "    "+pgQuoteIdent(col.Name))
 
-	typeName := cmp.Or(col.FullType, col.Type)
-	parts = append(parts, typeName)
+	if !col.SQLiteUntyped {
+		parts = append(parts, cmp.Or(col.FullType, col.Type))
+	}
 
-	if col.NotNull {
+	if col.Generated != nil {
+		parts = append(parts, generatedClause(col.Generated))
+	}
+	if !col.IsNullable() {
 		parts = append(parts, "NOT NULL")
 	}
 
 	// Inline PRIMARY KEY for single-column PK
 	if col.IsPrimary && table.PrimaryKey != nil && len(table.PrimaryKey.Columns) == 1 {
 		parts = append(parts, "PRIMARY KEY")
+		if col.PrimaryKeyDesc {
+			parts = append(parts, "DESC")
+		}
 		if col.AutoIncrement {
 			parts = append(parts, "AUTOINCREMENT")
 		}

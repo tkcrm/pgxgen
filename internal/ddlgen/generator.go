@@ -34,3 +34,11 @@ func writeForeignKeyActions(sb *strings.Builder, fk *catalog.ForeignKey) {
 		sb.WriteString(fk.OnUpdate)
 	}
 }
+
+func generatedClause(column *catalog.GeneratedColumn) string {
+	kind := "VIRTUAL"
+	if column.Stored {
+		kind = "STORED"
+	}
+	return "GENERATED ALWAYS AS (" + column.Expression + ") " + kind
+}

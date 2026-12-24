@@ -32,15 +32,23 @@ func addPostgresIdentity(col *catalog.Column, constraint *pg.Constraint) error {
 		}
 		id.Options = append(id.Options, sql)
 	}
-	// Serial is shorthand for an integer column with a sequence default.
-	// Once an identity takes over, emitting serial would install two generators.
+	clearPostgresSerial(col)
+	col.Identity = id
+	col.NotNull = true
+	return nil
+}
+
+// A replacement default or identity removes the serial sequence default.
+// ALTER TYPE may already have replaced the original integer type.
+func clearPostgresSerial(col *catalog.Column) {
+	if col.SerialType == "" {
+		return
+	}
+	col.SerialType = ""
 	if typ, full := postgresSerialType(col.Type); typ != "" {
 		col.Type, col.FullType = typ, full
 		col.TypeRef = catalog.TypeRef{Schema: "pg_catalog", Name: typ}
 	}
-	col.Identity = id
-	col.NotNull = true
-	return nil
 }
 
 func alterPostgresIdentity(table *catalog.Table, cmd *pg.AlterTableCmd) error {
@@ -122,5 +130,34 @@ func identityOption(option *pg.DefElem) (string, error) {
 		return key + " " + arg.Float.Fval, nil
 	default:
 		return "", fmt.Errorf("unsupported identity sequence value for %q", name)
+	}
+}
+
+// PostgreSQL rejects ALTER TYPE while a generated expression references
+// the column. Record the dependency for schema replay without changing the
+// catalog type, the sequence bounds, or the ability to generate CRUD.
+func markGeneratedDependencies(table *catalog.Table) {
+	changed := make(map[string]bool)
+	for _, col := range table.Columns {
+		if col.SerialType != "" && col.SerialType != col.FullType || col.Identity != nil && col.Identity.InitialType != "" {
+			changed[col.Name] = true
+		}
+	}
+	if len(changed) == 0 {
+		return
+	}
+	for _, col := range table.Columns {
+		if col.Generated == nil {
+			continue
+		}
+		_, err := visitPostgresExpr(col.Generated.Expression, table.Schema, table.Name, func(fields []*pg.Node) {
+			if changed[pgStringVal(fields[len(fields)-1])] {
+				col.Generated.AfterTypeChange = true
+			}
+		})
+		if err != nil {
+			// Keep the original migration order when a reference is ambiguous.
+			col.Generated.AfterTypeChange = true
+		}
 	}
 }

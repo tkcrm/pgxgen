@@ -15,14 +15,32 @@ func (cfg *V2Config) checkPrimaryColumnNodes(schemas yaml.Node) error {
 	if schemas.Kind == 0 {
 		return nil
 	}
+	type flags struct {
+		Infer yaml.Node `yaml:"infer_primary_key"`
+		Write yaml.Node `yaml:"infer_write_columns"`
+		Skip  yaml.Node `yaml:"skip_default_columns"`
+	}
+	validate := func(path string, options flags) error {
+		for _, field := range []struct {
+			name string
+			node yaml.Node
+		}{
+			{"infer_primary_key", options.Infer},
+			{"infer_write_columns", options.Write},
+			{"skip_default_columns", options.Skip},
+		} {
+			if field.node.Kind != 0 && field.node.ShortTag() != "!!bool" {
+				return fmt.Errorf("%s.%s must be true or false", path, field.name)
+			}
+		}
+		return nil
+	}
 	var raw []struct {
 		Defaults struct {
-			Crud struct {
-				Infer yaml.Node `yaml:"infer_primary_key"`
-			} `yaml:"crud"`
+			Crud flags `yaml:"crud"`
 		} `yaml:"defaults"`
 		Tables map[string]struct {
-			Infer  yaml.Node `yaml:"infer_primary_key"`
+			Flags  flags     `yaml:",inline"`
 			Single yaml.Node `yaml:"primary_column"`
 			List   yaml.Node `yaml:"primary_columns"`
 		} `yaml:"tables"`
@@ -31,14 +49,13 @@ func (cfg *V2Config) checkPrimaryColumnNodes(schemas yaml.Node) error {
 		return err
 	}
 	for i, schema := range raw {
-		opt := schema.Defaults.Crud.Infer
-		if opt.Kind != 0 && opt.ShortTag() != "!!bool" {
-			return fmt.Errorf("schemas[%d].defaults.crud.infer_primary_key must be true or false", i)
+		if err := validate(fmt.Sprintf("schemas[%d].defaults.crud", i), schema.Defaults.Crud); err != nil {
+			return err
 		}
 		for _, name := range slices.Sorted(maps.Keys(schema.Tables)) {
 			fields := schema.Tables[name]
-			if fields.Infer.Kind != 0 && fields.Infer.ShortTag() != "!!bool" {
-				return fmt.Errorf("schemas[%d].tables.%s.infer_primary_key must be true or false", i, name)
+			if err := validate(fmt.Sprintf("schemas[%d].tables.%s", i, name), fields.Flags); err != nil {
+				return err
 			}
 			// An explicit empty scalar must not silently turn on inference.
 			decoded := &cfg.Schemas[i]

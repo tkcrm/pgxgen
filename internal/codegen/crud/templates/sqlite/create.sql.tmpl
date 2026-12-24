@@ -1,6 +1,6 @@
 -- name: {{ .MethodName }} :{{ .OperationType }}
-INSERT INTO {{ .TableName }} ({{ joinNames .Columns }})
-	VALUES ({{ joinPlaceholders .Columns }})
+INSERT INTO {{ .TableName }}{{ if .Columns }} ({{ joinNames .Columns }})
+	VALUES ({{ joinPlaceholders .Columns }}){{ else }} DEFAULT VALUES{{ end }}
 {{- if .Returning }}
 	RETURNING {{ .Returning }}
 {{- end }};

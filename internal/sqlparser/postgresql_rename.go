@@ -49,6 +49,13 @@ func (p *postgresParser) handleRename(cat *catalog.Catalog, n *pg.RenameStmt) er
 	default:
 		return nil
 	}
+	for _, col := range table.Columns {
+		if col.Generated != nil {
+			if err := renamePostgresExpr(&col.Generated.Expression, n, table); err != nil {
+				return fmt.Errorf("cannot safely rename in generated column %q: %w", col.Name, err)
+			}
+		}
+	}
 	for _, check := range table.Checks {
 		if err := renamePostgresExpr(&check.Expression, n, table); err != nil {
 			return fmt.Errorf("cannot safely rename in CHECK %q on %q: %w", check.Name, table.Name, err)
@@ -161,7 +168,7 @@ func visitPostgresExpr(expr, schema, table string, visit func([]*pg.Node)) (*pg.
 	return node, err
 }
 
-func dropPostgresColumn(cat *catalog.Catalog, table *catalog.Table, name string) error {
+func dropPostgresColumn(cat *catalog.Catalog, table *catalog.Table, name string, cascade bool) error {
 	if !slices.ContainsFunc(table.Columns, func(c *catalog.Column) bool { return c.Name == name }) {
 		return nil
 	}
@@ -177,6 +184,17 @@ func dropPostgresColumn(cat *catalog.Catalog, table *catalog.Table, name string)
 			}
 		})
 		return found
+	}
+	// DROP CASCADE also removes computed columns derived from the target,
+	// including their own indexes and primary keys. A later ADD can reuse
+	// a removed name with completely different write semantics.
+	var dependent []string
+	if cascade {
+		for _, col := range table.Columns {
+			if col.Generated != nil && references(col.Generated.Expression) {
+				dependent = append(dependent, col.Name)
+			}
+		}
 	}
 	table.Checks = slices.DeleteFunc(table.Checks, func(check *catalog.CheckConstraint) bool { return references(check.Expression) })
 	table.Indexes = slices.DeleteFunc(table.Indexes, func(idx *catalog.Index) bool {
@@ -208,6 +226,12 @@ func dropPostgresColumn(cat *catalog.Catalog, table *catalog.Table, name string)
 				}
 				return fk.RefTable == table.Name && fk.RefSchema == table.Schema && (slices.Contains(fk.RefColumns, name) || len(fk.RefColumns) == 0 && dropsPrimary)
 			})
+		}
+	}
+	for _, column := range dependent {
+		// PostgreSQL generated columns cannot reference other generated columns.
+		if err := dropPostgresColumn(cat, table, column, false); err != nil {
+			return err
 		}
 	}
 	return nil
