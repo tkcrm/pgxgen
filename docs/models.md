@@ -196,6 +196,15 @@ PostgreSQL `CREATE TYPE ... AS ENUM` generates:
 
 ## MySQL Type Mapping
 
+MySQL migrations can rename a column with `ALTER TABLE accounts RENAME COLUMN status TO state`.
+Use the final column name in your CRUD configuration. pgxgen preserves the column's position
+and type and updates structured references in primary keys, unique keys, indexes and foreign keys.
+Update SQL expressions and views that use the old name in your migrations.
+
+Use a separate `ALTER TABLE` for each `RENAME COLUMN` when changing other columns or the
+table name. The bundled sqlc reads only the first rename in a combined statement. It also
+normalizes column names to lowercase, so pgxgen rejects case-only renames.
+
 | SQL Type                                            | NOT NULL                      | Nullable          |
 | --------------------------------------------------- | ----------------------------- | ----------------- |
 | varchar, text, char, tinytext, mediumtext, longtext | `string`                      | `sql.NullString`  |

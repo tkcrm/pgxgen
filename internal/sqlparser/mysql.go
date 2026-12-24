@@ -2,8 +2,10 @@ package sqlparser
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	pcast "github.com/pingcap/tidb/pkg/parser/ast"
@@ -47,7 +49,25 @@ func (p *mysqlParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 			case *pcast.CreateTableStmt:
 				p.handleCreateTable(cat, n)
 			case *pcast.AlterTableStmt:
-				p.handleAlterTable(cat, n)
+				if err := p.handleAlterTable(cat, n); err != nil {
+					return nil, fmt.Errorf("alter table %q in %s: %w", n.Table.Name.String(), file, err)
+				}
+			case *pcast.CreateIndexStmt:
+				if table := p.findTable(cat, n.Table); table != nil {
+					mysqlAddIndex(table, n.IndexName, n.IndexPartSpecifications, n.KeyType == pcast.IndexKeyTypeUnique, n.IfNotExists)
+				}
+			case *pcast.DropIndexStmt:
+				if table := p.findTable(cat, n.Table); table != nil {
+					mysqlDropIndex(table, n.IndexName)
+				}
+			case *pcast.RenameTableStmt:
+				for _, pair := range n.TableToTables {
+					if table := p.findTable(cat, pair.OldTable); table != nil {
+						if err := mysqlRenameTable(cat, table, pair.NewTable); err != nil {
+							return nil, fmt.Errorf("rename table in %s: %w", file, err)
+						}
+					}
+				}
 			case *pcast.DropTableStmt:
 				if n.IsView {
 					p.handleDropView(cat, n)
@@ -91,10 +111,11 @@ func (p *mysqlParser) handleCreateTable(cat *catalog.Catalog, n *pcast.CreateTab
 	}
 
 	for _, def := range n.Cols {
-		col := p.convertColumnDef(def)
-		if col != nil {
-			table.Columns = append(table.Columns, col)
-		}
+		table.Columns = append(table.Columns, p.convertColumnDef(def))
+		mysqlColumnKeys(table, def)
+	}
+	for _, key := range n.Constraints {
+		mysqlAddConstraint(table, key)
 	}
 
 	schema.Tables = append(schema.Tables, table)
@@ -102,19 +123,25 @@ func (p *mysqlParser) handleCreateTable(cat *catalog.Catalog, n *pcast.CreateTab
 
 func (p *mysqlParser) convertColumnDef(def *pcast.ColumnDef) *catalog.Column {
 	col := &catalog.Column{
-		Name:       def.Name.String(),
-		Type:       types.TypeToStr(def.Tp.GetType(), def.Tp.GetCharset()),
-		NotNull:    mysqlIsNotNull(def),
-		IsUnsigned: mysql.HasUnsignedFlag(def.Tp.GetFlag()),
+		Name:         def.Name.String(),
+		OriginalName: def.Name.Name.O,
+		FullType:     def.Tp.String(),
+		Type:         types.TypeToStr(def.Tp.GetType(), def.Tp.GetCharset()),
+		NotNull:      mysqlIsNotNull(def),
+		IsUnsigned:   mysql.HasUnsignedFlag(def.Tp.GetFlag()),
 	}
 
 	if length := def.Tp.GetFlen(); length >= 0 {
 		col.Length = new(length)
 	}
 
-	// Extract column comment
 	for _, opt := range def.Options {
-		if opt.Tp == pcast.ColumnOptionComment {
+		switch opt.Tp {
+		case pcast.ColumnOptionPrimaryKey:
+			col.IsPrimary = true
+		case pcast.ColumnOptionDefaultValue:
+			col.Default = mysqlRestoreNode(opt.Expr)
+		case pcast.ColumnOptionComment:
 			if value, ok := opt.Expr.(interface{ GetString() string }); ok {
 				col.Comment = value.GetString()
 			}
@@ -124,60 +151,132 @@ func (p *mysqlParser) convertColumnDef(def *pcast.ColumnDef) *catalog.Column {
 	return col
 }
 
-func (p *mysqlParser) handleAlterTable(cat *catalog.Catalog, n *pcast.AlterTableStmt) {
-	schemaName := cmp.Or(n.Table.Schema.String(), cat.DefaultSchema)
-	tableName := n.Table.Name.String()
+// TiDB already lowercases column names. Keep schema and table names case-sensitive.
+func mysqlNameEqual(a, b string) bool { return a == b }
 
-	table := p.findTable(cat, schemaName, tableName)
+func mysqlRenameTable(cat *catalog.Catalog, table *catalog.Table, target *pcast.TableName) error {
+	if target.Schema.O != "" && target.Schema.O != table.Schema {
+		return fmt.Errorf("unsupported cross-schema RENAME TABLE from %q to %q", table.Schema, target.Schema.O)
+	}
+	cat.RenameTable(table, target.Name.O, mysqlNameEqual)
+	return nil
+}
+
+func (p *mysqlParser) handleAlterTable(cat *catalog.Catalog, n *pcast.AlterTableStmt) error {
+	table := p.findTable(cat, n.Table)
+
+	// sqlc returns only the first RENAME node from a compound ALTER.
+	renames, changes := 0, 0
+	for _, spec := range n.Specs {
+		switch spec.Tp {
+		case pcast.AlterTableRenameColumn:
+			renames++
+		case pcast.AlterTableAddColumns, pcast.AlterTableDropColumn, pcast.AlterTableChangeColumn, pcast.AlterTableModifyColumn, pcast.AlterTableRenameTable:
+			changes++
+		}
+	}
+	if renames > 0 && renames+changes > 1 {
+		return errors.New("unsupported combined RENAME COLUMN: use separate ALTER TABLE statements for column and table changes")
+	}
 	if table == nil {
-		return
+		if renames > 0 {
+			return fmt.Errorf("table %q not found", n.Table.Name.O)
+		}
+		return nil
 	}
 
 	for _, spec := range n.Specs {
 		switch spec.Tp {
+		case pcast.AlterTableRenameColumn:
+			oldName, newName := spec.OldColumnName.String(), spec.NewColumnName.String()
+			if oldName == newName {
+				return fmt.Errorf("sqlc does not support case-only RENAME COLUMN from %q to %q", spec.OldColumnName.Name.O, spec.NewColumnName.Name.O)
+			}
+			col, err := cat.RenameColumn(table, oldName, newName, mysqlNameEqual)
+			if err != nil {
+				return err
+			}
+			col.OriginalName = spec.NewColumnName.Name.O
 		case pcast.AlterTableAddColumns:
 			for _, def := range spec.NewColumns {
-				col := p.convertColumnDef(def)
-				if col != nil {
-					exists := false
-					for _, existing := range table.Columns {
-						if existing.Name == col.Name {
-							exists = true
-							break
-						}
-					}
-					if !exists {
-						table.Columns = append(table.Columns, col)
-					}
+				if !slices.ContainsFunc(table.Columns, func(col *catalog.Column) bool { return col.Name == def.Name.String() }) {
+					table.Columns = append(table.Columns, p.convertColumnDef(def))
+					mysqlColumnKeys(table, def)
 				}
+			}
+			for _, key := range spec.NewConstraints {
+				mysqlAddConstraint(table, key)
 			}
 		case pcast.AlterTableDropColumn:
 			name := spec.OldColumnName.String()
-			for i, col := range table.Columns {
-				if col.Name == name {
-					table.Columns = append(table.Columns[:i], table.Columns[i+1:]...)
-					break
+			table.Columns = slices.DeleteFunc(table.Columns, func(col *catalog.Column) bool { return col.Name == name })
+			mysqlDropColumnKeys(table, name)
+		case pcast.AlterTableAlterColumn:
+			for _, def := range spec.NewColumns {
+				for _, col := range table.Columns {
+					if col.Name == def.Name.String() {
+						col.Default = ""
+						if len(def.Options) > 0 {
+							col.Default = mysqlRestoreNode(def.Options[0].Expr)
+						}
+					}
 				}
 			}
 		case pcast.AlterTableChangeColumn, pcast.AlterTableModifyColumn:
 			for _, def := range spec.NewColumns {
 				name := def.Name.String()
+				if spec.OldColumnName != nil && spec.OldColumnName.String() != name {
+					if _, err := cat.RenameColumn(table, spec.OldColumnName.String(), name, mysqlNameEqual); err != nil {
+						return err
+					}
+				}
 				for i, col := range table.Columns {
-					if col.Name == name || (spec.OldColumnName != nil && col.Name == spec.OldColumnName.String()) {
-						newCol := p.convertColumnDef(def)
-						if newCol != nil {
-							table.Columns[i] = newCol
+					if col.Name == name {
+						replacement := p.convertColumnDef(def)
+						if spec.Tp == pcast.AlterTableModifyColumn {
+							replacement.OriginalName = col.OriginalName
 						}
+						if col.IsPrimary {
+							replacement.IsPrimary = true
+							replacement.NotNull = true
+						}
+						table.Columns[i] = replacement
+						mysqlColumnKeys(table, def)
 						break
 					}
 				}
 			}
 		case pcast.AlterTableRenameTable:
 			if spec.NewTable != nil {
-				table.Name = spec.NewTable.Name.String()
+				if err := mysqlRenameTable(cat, table, spec.NewTable); err != nil {
+					return err
+				}
+			}
+		case pcast.AlterTableAddConstraint:
+			mysqlAddConstraint(table, spec.Constraint)
+		case pcast.AlterTableDropIndex:
+			mysqlDropIndex(table, spec.Name)
+		case pcast.AlterTableDropForeignKey:
+			table.ForeignKeys = slices.DeleteFunc(table.ForeignKeys, func(fk *catalog.ForeignKey) bool { return strings.EqualFold(fk.Name, spec.Name) })
+		case pcast.AlterTableDropPrimaryKey:
+			table.PrimaryKey = nil
+			for _, col := range table.Columns {
+				col.IsPrimary = false
+			}
+		case pcast.AlterTableRenameIndex:
+			for _, idx := range table.Indexes {
+				if strings.EqualFold(idx.Name, spec.FromKey.O) {
+					idx.Name = spec.ToKey.O
+				}
+			}
+			for _, key := range table.Uniques {
+				if strings.EqualFold(key.Name, spec.FromKey.O) {
+					key.Name = spec.ToKey.O
+				}
 			}
 		}
 	}
+	return nil
 }
 
 func (p *mysqlParser) handleDropTable(cat *catalog.Catalog, n *pcast.DropTableStmt) {
@@ -209,7 +308,9 @@ func (p *mysqlParser) getOrCreateSchema(cat *catalog.Catalog, name string) *cata
 	return s
 }
 
-func (p *mysqlParser) findTable(cat *catalog.Catalog, schemaName, tableName string) *catalog.Table {
+func (p *mysqlParser) findTable(cat *catalog.Catalog, name *pcast.TableName) *catalog.Table {
+	schemaName := cmp.Or(name.Schema.String(), cat.DefaultSchema)
+	tableName := name.Name.String()
 	for _, s := range cat.Schemas {
 		if s.Name == schemaName {
 			for _, t := range s.Tables {
