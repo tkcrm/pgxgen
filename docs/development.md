@@ -124,6 +124,35 @@ add a nullable soft-delete timestamp, and query the same rows with the
 regenerated client. Both versions must regenerate without a diff. The script
 removes its temporary module on exit.
 
+## CLI behavior and coverage
+
+The tests in [cmd/pgxgen](../cmd/pgxgen) run the real `main` in a child
+process. They check exit codes, stdout, stderr and project files after a
+migration retry or formatting error. On Unix, they send SIGINT after
+`watch` or `update` reports that it has started. A test HTTP transport
+answers release requests inside the child. It never downloads a binary.
+
+From the repository root, exercise these paths with the race detector and
+create a focused profile. The package list includes calls across the CLI
+and its handlers and excludes generated SQL parser sources.
+
+```bash
+mkdir -p build
+packages=(./cmd/pgxgen ./internal/{cli,config,watcher,updater,ver})
+go test -race -count=1 "${packages[@]}"
+go test -count=1 -coverprofile=build/cli.out \
+  -coverpkg=./cmd/pgxgen,./internal/cli,./internal/config,./internal/watcher,./internal/updater,./internal/ver \
+  "${packages[@]}"
+go tool cover -func=build/cli.out
+go tool cover -html=build/cli.out -o build/cli.html
+```
+
+Look for functions with zero coverage and open `build/cli.html` to inspect
+untested branches in partially covered functions. For example, these runs
+do not replace a live installation or simulate every OS error when adding
+a file watch. Compare uncovered paths with the changes under review.
+There is no minimum coverage percentage.
+
 ## Releases and migrations
 
 Merging a PR runs checks. Publishing a release is a separate action.
