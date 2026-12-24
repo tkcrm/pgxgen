@@ -442,6 +442,8 @@ func newUpdateCmd(l logger.Logger, version string) *cli.Command {
 		Name:  "update",
 		Usage: "Update pgxgen to the latest version",
 		Action: func(ctx context.Context, cmd *cli.Command) error {
+			ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+			defer stop()
 			return updater.CheckAndUpdate(ctx, l, version)
 		},
 	}
