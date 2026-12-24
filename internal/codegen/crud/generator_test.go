@@ -518,3 +518,35 @@ func TestExplicitFiltersAndPlaceholders(t *testing.T) {
 	assert.Contains(t, sql, "AND (role = 'x' OR role = '$3') AND (created_at < $4::timestamp) AND deleted_at IS NULL LIMIT $3 OFFSET $5")
 	assert.Contains(t, sql, "WHERE id=$1 AND (role = 'x' OR role = 'y')")
 }
+
+func TestCursorTemplateSnapshot(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "postgresql", "find.sql.tmpl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	const template = "-- name: {{ .MethodName }} :many\nSELECT * FROM users {{ .ReadWhere }} {{ .OrderClause }} {{ .LimitClause }};\n"
+	require.NoError(t, os.WriteFile(path, []byte(template), 0o600))
+	users := &catalog.Table{
+		Name: "users", Schema: "public",
+		Columns:    []*catalog.Column{{Name: "id", NotNull: true, IsPrimary: true}},
+		PrimaryKey: &catalog.PrimaryKey{Columns: []string{"id"}},
+	}
+	cat := &catalog.Catalog{Schemas: []*catalog.Schema{{Name: "public", Tables: []*catalog.Table{users}}}}
+	eng, err := engine.New("postgresql")
+	require.NoError(t, err)
+	g := New(eng, nil, root).ForTable(cat, users)
+	cfg := config.TableConfig{Crud: &config.TableCrudConfig{Methods: map[string]*config.MethodConfig{
+		"find": {Name: "Page", Cursor: &config.CursorConfig{Columns: []string{"id"}}},
+	}}}
+	methods, err := g.PrepareMethods("users", "public", cfg, nil, []string{"id"})
+	require.NoError(t, err)
+	require.Len(t, methods, 2)
+	require.Equal(t, path, methods[0].CustomPath)
+	require.Equal(t, path, methods[1].CustomPath)
+	require.False(t, methods[0].CursorAfter)
+	require.True(t, methods[1].CursorAfter)
+	require.NoError(t, os.WriteFile(path, []byte("{{broken"), 0o600))
+	sql, err := g.RenderMethods("users", methods, make(naming.Scope))
+	require.NoError(t, err)
+	require.Contains(t, string(sql), "-- name: Page :many")
+	require.Contains(t, string(sql), "-- name: PageAfter :many\nSELECT * FROM users WHERE id < $1 ORDER BY id DESC LIMIT $2;")
+}

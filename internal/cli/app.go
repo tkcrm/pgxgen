@@ -45,6 +45,7 @@ func NewApp(version string) *cli.Command {
 		Commands: []*cli.Command{
 			newGenerateCmd(l),
 			newCheckCmd(l),
+			newExplainCmd(l),
 			newSchemaCmd(l),
 			newMigrateCmd(),
 			newValidateCmd(l),
@@ -93,11 +94,37 @@ func runGenerate(ctx context.Context, cmd *cli.Command, l logger.Logger, targets
 	return err
 }
 
-// Keep the check report deterministic by omitting progress and elapsed times.
+// Keep read-only reports deterministic by omitting progress and elapsed times.
 type checkLogger struct{ logger.Logger }
 
 func (checkLogger) Info(...any)          {}
 func (checkLogger) Infof(string, ...any) {}
+
+func newExplainCmd(l logger.Logger) *cli.Command {
+	return &cli.Command{
+		Name:      "explain",
+		Usage:     "Show effective settings, SQL and Go output for a configured table",
+		ArgsUsage: "schema.[namespace.]table",
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if cmd.NArg() != 1 {
+				return errors.New("usage: pgxgen explain schema.table or schema.namespace.table")
+			}
+			ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+			defer stop()
+			cfg, err := loadV2Config(cmd)
+			if err != nil {
+				return err
+			}
+			orch := codegen.NewOrchestrator(checkLogger{l}, cfg, cmd.String("config"))
+			report, err := orch.Explain(ctx, cmd.Args().First())
+			if err != nil {
+				return fmt.Errorf("explain: %w", err)
+			}
+			_, err = fmt.Fprint(cmd.Root().Writer, report)
+			return err
+		},
+	}
+}
 
 func newCheckCmd(l logger.Logger) *cli.Command {
 	return &cli.Command{

@@ -23,6 +23,16 @@ func (t *Table) DeclarePrimaryKey(key *PrimaryKey) {
 // PrimaryKeyColumns resolves only declared, unambiguous keys. Unlike FindTable,
 // a bare name cannot select the first of several tables for a write predicate.
 func (c *Catalog) PrimaryKeyColumns(name string) ([]string, error) {
+	table, err := c.UniqueTable(name)
+	if err != nil {
+		return nil, err
+	}
+	return table.PrimaryKeyColumns()
+}
+
+// UniqueTable rejects ambiguous bare names when a decision depends on
+// looking up one specific table, including key inference and explain.
+func (c *Catalog) UniqueTable(name string) (*Table, error) {
 	schema, table, qualified := strings.CutLast(name, ".")
 	if !qualified {
 		table = name
@@ -45,7 +55,7 @@ func (c *Catalog) PrimaryKeyColumns(name string) ([]string, error) {
 	if match == nil {
 		return nil, fmt.Errorf("table %q not found", name)
 	}
-	return match.PrimaryKeyColumns()
+	return match, nil
 }
 
 // PrimaryKeyColumns returns a fresh list in declaration order, using the same

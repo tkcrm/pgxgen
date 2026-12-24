@@ -36,6 +36,9 @@ type TemplateData struct {
 	Columns          []ColumnData
 	Returning        string
 	WhereClause      string
+	UsesWhere        bool
+	InferredSkips    []string
+	DefaultSkips     []string
 	SoftDeleteWhere  bool
 	SoftDeleteColumn string
 	OrderClause      string
@@ -137,7 +140,7 @@ func (g *Generator) RenderMethods(sqlTableName string, methods []Method, names n
 		if err := names.Declare(data.MethodName, sqlTableName+"."+methodName); err != nil {
 			return nil, err
 		}
-		rendered, err := g.renderTemplate(templateName, data)
+		rendered, err := g.renderTemplate(method)
 		if err != nil {
 			return nil, fmt.Errorf("render template %s for %s.%s: %w", templateName, sqlTableName, methodName, err)
 		}
@@ -194,6 +197,7 @@ func (g *Generator) buildMethods(
 	// Select the fragments this statement emits before assigning any numbers.
 	var predicates []string
 	where, extra := methodCfg.Where, methodCfg.WhereAdditional
+	var scalarKey bool
 	switch methodName {
 	case "create", "batch_create":
 		where, extra = nil, nil
@@ -203,8 +207,12 @@ func (g *Generator) buildMethods(
 			where = id.additionalFilters(where, keys)
 		} else {
 			where = id.withPrimaryColumn(where, tableConfig.PrimaryColumn)
+			scalarKey = tableConfig.PrimaryColumn != ""
 		}
 	}
+
+	// A scalar primary key replaces a configured filter on that column.
+	data.UsesWhere = len(where) > 0 && (!scalarKey || len(where) > 1)
 
 	skip, values := methodCfg.SkipColumns, methodCfg.ColumnValues
 	if id.dialect == "mysql" && (methodName == "create" || methodName == "update" || methodName == "batch_create") {
@@ -219,7 +227,7 @@ func (g *Generator) buildMethods(
 	var columns []string
 	switch methodName {
 	case "create", "update", "batch_create":
-		columns, err = g.writeColumns(id, methodName, tableConfig, defaultCrud, keys, skip, values)
+		columns, err = g.writeColumns(data, id, methodName, tableConfig, defaultCrud, keys, skip, values)
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +250,7 @@ func (g *Generator) buildMethods(
 	case "delete":
 		if tableConfig.SoftDelete != nil {
 			if infer {
-				writable, err := g.writeColumns(id, "update", tableConfig, defaultCrud, keys, nil, nil)
+				writable, err := g.writeColumns(&TemplateData{}, id, "update", tableConfig, defaultCrud, keys, nil, nil)
 				if err != nil {
 					return nil, err
 				}
@@ -278,7 +286,11 @@ func (g *Generator) buildMethods(
 		data.Columns = id.buildColumns(columns, values, params.next)
 	}
 	data.WhereClause = id.buildWhereClause(predicates, where, extra, params.next)
-	methods := []Method{{Key: methodName, Template: templateFile, Data: data}}
+	first, err := g.prepareMethod(methodName, templateFile, data)
+	if err != nil {
+		return nil, err
+	}
+	methods := []Method{first}
 	if methodCfg.Cursor != nil {
 		if methodName != "find" {
 			return nil, errors.New("cursor is only valid on find")
@@ -287,7 +299,10 @@ func (g *Generator) buildMethods(
 		if err != nil {
 			return nil, fmt.Errorf("cursor: %w", err)
 		}
-		methods = append(methods, Method{Key: methodName, Template: templateFile, Data: after})
+		// Both pages use the same snapshot of the find template.
+		continuation := first
+		continuation.Data, continuation.CursorAfter = after, true
+		methods = append(methods, continuation)
 	} else if methodName == "find" && methodCfg.Limit {
 		data.LimitClause = fmt.Sprintf("LIMIT %s OFFSET %s", params.next(), params.next())
 	}
@@ -303,8 +318,9 @@ func (g *Generator) buildMethods(
 	return methods, nil
 }
 
-func (g *Generator) renderTemplate(name string, data *TemplateData) ([]byte, error) {
-	tmplContent, err := g.getTemplate(name)
+func (g *Generator) renderTemplate(method Method) ([]byte, error) {
+	name, data := method.Template, method.Data
+	tmplContent, err := g.getTemplate(method)
 	if err != nil {
 		return nil, err
 	}
@@ -334,10 +350,16 @@ func (g *Generator) defaultMethodName(method, tableName string, defaultCrud *con
 	if defaultCrud != nil && defaultCrud.ExcludeTableName {
 		return verb
 	}
+	return verb + g.renames.Resolve(MethodTableKey(method, tableName))
+}
+
+// MethodTableKey is the name looked up in sqlc.overrides.rename for a
+// default CRUD method, before SQL-to-Go naming.
+func MethodTableKey(method, tableName string) string {
 	if method != "find" && method != "total" {
-		tableName = naming.Singular(tableName)
+		return naming.Singular(tableName)
 	}
-	return verb + g.renames.Resolve(tableName)
+	return tableName
 }
 
 type statementParams struct {

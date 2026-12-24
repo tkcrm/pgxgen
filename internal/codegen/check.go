@@ -19,13 +19,11 @@ type Drift struct {
 // Check compiles all queries and compares all outputs without publishing
 // files, diagnostic snapshots or ownership history.
 func (o *Orchestrator) Check(ctx context.Context) ([]Drift, error) {
-	check := *o
-	check.renderSQLC = sqlcgen.NewGenerator(o.logger, o.configDir).RenderCheck
-	plan, err := check.prepare(ctx, GenerateOpts{checking: true})
+	plan, err := o.prepare(ctx, GenerateOpts{checking: true})
 	if err != nil {
 		return nil, err
 	}
-	results, err := check.render(ctx, plan)
+	results, err := o.renderReadOnly(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -66,4 +64,11 @@ func (o *Orchestrator) Check(ctx context.Context) ([]Drift, error) {
 	}
 	slices.SortFunc(changes, func(a, b Drift) int { return cmp.Compare(a.Path, b.Path) })
 	return changes, ctx.Err()
+}
+
+// Never use the project-local sqlc workspace from a read-only command.
+func (o *Orchestrator) renderReadOnly(ctx context.Context, plan *generationPlan) ([]GenerationResult, error) {
+	check := *o
+	check.renderSQLC = sqlcgen.NewGenerator(o.logger, o.configDir).RenderCheck
+	return check.render(ctx, plan)
 }

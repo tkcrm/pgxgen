@@ -29,6 +29,9 @@ func (g *Generator) ValidateTableColumns(t config.TableConfig, columns []string)
 // Method is the resolved input to a single CRUD template.
 type Method struct {
 	Key, Template string
+	CustomPath    string
+	CursorAfter   bool
+	customSQL     string
 	Data          *TemplateData
 }
 
@@ -57,24 +60,18 @@ func (g *Generator) PrepareMethods(key, schema string, table config.TableConfig,
 			return nil, fmt.Errorf("crud.methods.%s: %w", name, err)
 		}
 		data := prepared[0].Data
-		if len(data.Columns) == 0 && (name == "update" || name == "batch_create") {
-			_, custom, err := g.customTemplate(name)
-			if err != nil {
-				return nil, fmt.Errorf("crud.methods.%s: %w", name, err)
+		if len(data.Columns) == 0 && prepared[0].CustomPath == "" && (name == "update" || name == "batch_create") {
+			infer, skipDefaults := table.WriteColumnOptions(defaults)
+			if infer || name == "batch_create" && skipDefaults {
+				return nil, fmt.Errorf("crud.methods.%s: no writable columns remain after inference and skip_columns", name)
 			}
-			if !custom {
-				infer, skipDefaults := table.WriteColumnOptions(defaults)
-				if infer || name == "batch_create" && skipDefaults {
-					return nil, fmt.Errorf("crud.methods.%s: no writable columns remain after inference and skip_columns", name)
-				}
-				if name == "batch_create" {
-					return nil, errors.New("crud.methods.batch_create: no columns remain after skip_columns and column_values")
-				}
-				if len(table.PrimaryColumns) > 0 {
-					return nil, errors.New("crud.methods.update: primary_columns and skip_columns leave an empty SET clause")
-				}
-				return nil, errors.New("crud.methods.update.skip_columns leaves an empty SET clause")
+			if name == "batch_create" {
+				return nil, errors.New("crud.methods.batch_create: no columns remain after skip_columns and column_values")
 			}
+			if len(table.PrimaryColumns) > 0 {
+				return nil, errors.New("crud.methods.update: primary_columns and skip_columns leave an empty SET clause")
+			}
+			return nil, errors.New("crud.methods.update.skip_columns leaves an empty SET clause")
 		}
 		if data.Returning != "" {
 			// Validate the configured names before dialect-specific quoting.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -198,6 +199,7 @@ func applySchemaDefaults(schema *SchemaConfig) {
 			continue
 		}
 
+		table.Crud.declared = maps.Clone(table.Crud.Methods)
 		for methodName, methodCfg := range table.Crud.Methods {
 			if methodCfg == nil {
 				// Method declared with no config (e.g., `get: {}`) — apply defaults

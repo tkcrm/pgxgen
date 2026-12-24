@@ -23,6 +23,65 @@ pgxgen example --engine mysql
 pgxgen example --engine sqlite > sqlite.yaml
 ```
 
+## Explain a table
+
+Use the configuration schema name followed by the table key. For example,
+the SQLite example project uses `main` as its configuration schema.
+
+```sh
+pgxgen explain main.users
+```
+
+The report shows where values came from, including settings supplied by
+`defaults` and settings overridden on the table. An excerpt from this example
+shows the paths relative to the configuration directory.
+
+```text
+main.users (sqlite)
+Schema  sql/migrations/sqlite [schema_dir]
+Key     id [tables.users.primary_column]
+Queries  sql/queries/sqlite/users/users_gen.sql [defaults.queries_dir_prefix]
+Constants  internal/store/repos/users/constants_gen.go (package users) [defaults.output_dir_prefix]
+  column names true [defaults.constants.include_column_names]
+Go package  users in internal/store/repos/users [defaults.output_dir_prefix]
+Go queries  internal/store/repos/users/users_gen.sql.go
+Driver  database/sql [sqlc.defaults.sql_package], query_parameter_limit 1 [sqlc default]
+```
+
+For SQL namespaces, use `pgxgen explain main.shop.users` to select
+`shop.users` in the configuration schema `main`. A short name works when
+it selects exactly one configured table. Project schema names can contain
+dots. The selector must identify a unique combination of project schema
+and table. If a bare YAML key matches several catalog tables, qualify
+that key in the configuration first. Unknown or ambiguous selectors exit
+with an error.
+
+The command prepares the project as a whole and shows the selected
+table's rendered CRUD SQL, filters, skipped columns and output packages.
+For writes, it shows the source of `infer_write_columns` and the columns
+excluded by that rule. For inserts it also reports `skip_default_columns`.
+Custom queries tied to the table show their SQL paths and the Go files
+selected by sqlc routing. If multiple paths identify the same SQL file,
+the Go path reflects the filename sqlc uses.
+
+With `crud.methods.find.cursor`, the report shows the first page and its `After`
+continuation. Both pages use the cursor order and page limit. Only the
+continuation adds the cursor predicate. The report identifies the table
+or default setting that supplies the cursor.
+
+For a custom CRUD template, it lists the template path and labels the
+method name and filters as inputs. Read the rendered SQL for the actual
+query name and predicates. The command leaves generated files, ownership
+history and diagnostic snapshots untouched.
+
+SQL-only projects show SQL types. With shared `models`, pgxgen reads the
+generated fields in memory, identifies type and tag overrides and previews
+query paths without running sqlc. With local sqlc models, pgxgen compiles
+the project in the same external temporary workspace used by `check` and
+reads the emitted Go types and tags. It lists schema-wide override inputs
+separately because sqlc does not report which rule produced each field.
+A compilation failure stops the report.
+
 ## Check generated files in CI
 
 Run `pgxgen check` after checking out the project. For example, a CI job

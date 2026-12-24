@@ -200,7 +200,8 @@ type TableSqlcConfig struct {
 
 // TableCrudConfig holds per-table CRUD settings.
 type TableCrudConfig struct {
-	Methods map[string]*MethodConfig `yaml:"methods,omitempty"`
+	declared map[string]*MethodConfig // table values before defaults are merged
+	Methods  map[string]*MethodConfig `yaml:"methods,omitempty"`
 }
 
 // TableConstantsConfig holds per-table constants settings.
@@ -271,31 +272,41 @@ type TemplatesConfig struct {
 
 // ResolveQueriesDir resolves a raw table key for CRUD, custom queries and sqlc.
 func (s *SchemaConfig) ResolveQueriesDir(tableName string) string {
+	dir, _ := s.queriesDir(tableName)
+	return dir
+}
+
+func (s *SchemaConfig) queriesDir(tableName string) (string, string) {
 	if dir := s.Tables[tableName].QueriesDir; dir != "" {
-		return dir
+		return dir, "tables." + tableName + ".queries_dir"
 	}
 	if s.Defaults != nil {
 		if s.Defaults.QueriesDirPrefix != "" {
-			return s.Defaults.QueriesDirPrefix + "/" + ParseTableKey(tableName).GoName()
+			return s.Defaults.QueriesDirPrefix + "/" + ParseTableKey(tableName).GoName(), "defaults.queries_dir_prefix"
 		}
 		if s.Defaults.QueriesDir != "" {
-			return s.Defaults.QueriesDir
+			return s.Defaults.QueriesDir, "defaults.queries_dir"
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // ResolveOutputDir returns the sqlc output directory for a table.
 func (s *SchemaConfig) ResolveOutputDir(tableName string) string {
+	dir, _ := s.outputDir(tableName)
+	return dir
+}
+
+func (s *SchemaConfig) outputDir(tableName string) (string, string) {
 	if s.Defaults != nil {
 		if s.Defaults.OutputDirPrefix != "" {
-			return s.Defaults.OutputDirPrefix + "/" + s.Defaults.resolvePackageName(tableName)
+			return s.Defaults.OutputDirPrefix + "/" + s.Defaults.resolvePackageName(tableName), "defaults.output_dir_prefix"
 		}
 		if s.Defaults.OutputDir != "" {
-			return s.Defaults.OutputDir
+			return s.Defaults.OutputDir, "defaults.output_dir"
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // IsPerTableMode returns true if per-table repos pattern is used.

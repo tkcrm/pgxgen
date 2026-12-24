@@ -65,8 +65,10 @@ func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.Tab
 // Output describes a grouped sqlc package before query compilation.
 // Query-dependent files are owned by the package as a whole.
 type Output struct {
-	Dir   string
-	Files []string
+	Driver         string
+	ParameterLimit int
+	Dir            string
+	Files          []string
 }
 
 func (p *PreparedConfig) Outputs(configDir string) []Output {
@@ -82,9 +84,27 @@ func (p *PreparedConfig) Outputs(configDir string) []Output {
 		if entry.Gen.Go.EmitInterface {
 			files = append(files, "querier.go")
 		}
-		outputs = append(outputs, Output{Dir: dir, Files: files})
+		outputs = append(outputs, Output{Dir: dir, Files: files, Driver: cmp.Or(entry.Gen.Go.SqlPackage, "database/sql"), ParameterLimit: parameterLimit(entry.Gen.Go.QueryParameterLimit)})
 	}
 	return outputs
+}
+
+// QueryOutput uses the selected package and filename, including aliases
+// collapsed during preflight. The destination is a physical SQL file path.
+func (p *PreparedConfig) QueryOutput(configDir, dest string) (string, error) {
+	for _, entry := range p.cfg.SQL {
+		for _, file := range entry.selected {
+			path, err := outputpath.Resolve("", file)
+			if err != nil {
+				return "", err
+			}
+			if path == dest || sameFile(path, dest) {
+				dir := resolveDir(filepath.Join(configDir, ".pgxgen"), entry.Gen.Go.Out)
+				return filepath.Join(dir, filepath.Base(file)+".go"), nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // CheckBatchDriver uses the same sqlc defaults as the Go package builder.

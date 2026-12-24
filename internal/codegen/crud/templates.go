@@ -10,14 +10,41 @@ import (
 //go:embed templates
 var embeddedTemplates embed.FS
 
-// getTemplate returns the template content for the given engine and method.
-// It first checks the custom template dir, then falls back to embedded.
-func (g *Generator) getTemplate(methodName string) (string, error) {
-	if data, found, err := g.customTemplate(methodName); found || err != nil {
-		return data, err
+// Keep the template path and bytes together so explain and generation see
+// the same source, even when an override is replaced during rendering.
+func (g *Generator) prepareMethod(key, name string, data *TemplateData) (Method, error) {
+	m := Method{Key: key, Template: name, Data: data}
+	if g.templateDir == "" {
+		return m, nil
+	}
+	path := filepath.Join(g.templateDir, g.eng.Name(), name+".sql.tmpl")
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return m, nil
+	}
+	if err != nil {
+		return m, fmt.Errorf("read custom template: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return m, fmt.Errorf("expected a regular template file at %q", path)
+	}
+	content, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return m, nil
+	}
+	if err != nil {
+		return m, fmt.Errorf("read custom template: %w", err)
+	}
+	m.CustomPath, m.customSQL = path, string(content)
+	return m, nil
+}
+
+func (g *Generator) getTemplate(method Method) (string, error) {
+	if method.CustomPath != "" {
+		return method.customSQL, nil
 	}
 	engineName := g.eng.Name()
-	fileName := methodName + ".sql.tmpl"
+	fileName := method.Template + ".sql.tmpl"
 	path := fmt.Sprintf("templates/%s/%s", engineName, fileName)
 	data, err := embeddedTemplates.ReadFile(path)
 	if err != nil {
@@ -25,29 +52,4 @@ func (g *Generator) getTemplate(methodName string) (string, error) {
 	}
 
 	return string(data), nil
-}
-
-func (g *Generator) customTemplate(method string) (string, bool, error) {
-	if g.templateDir == "" {
-		return "", false, nil
-	}
-	path := filepath.Join(g.templateDir, g.eng.Name(), method+".sql.tmpl")
-	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("read custom template: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", false, fmt.Errorf("expected a regular template file at %q", path)
-	}
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("read custom template: %w", err)
-	}
-	return string(data), true, nil
 }

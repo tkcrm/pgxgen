@@ -1,7 +1,6 @@
 package config
 
 import (
-	"cmp"
 	"maps"
 	"slices"
 )
@@ -10,6 +9,7 @@ import (
 // paths and per-table settings shared by CRUD, constants and sqlc.
 type TableSettings struct {
 	Key, QueriesDir, OutputDir    string
+	QueriesSource, OutputSource   string
 	QueryParameterLimit           *int
 	Constants, IncludeColumnNames bool
 	InferPrimaryKey               bool
@@ -26,10 +26,17 @@ func (s *SchemaConfig) ResolvedTables() []TableSettings {
 	for _, key := range slices.Sorted(maps.Keys(s.Tables)) {
 		cfg := s.Tables[key]
 		t := TableSettings{
-			InferPrimaryKey: cfg.needsPrimaryKey(s.Defaults),
-			Key:             key, QueriesDir: s.ResolveQueriesDir(key),
-			OutputDir:           cmp.Or(cfg.OutputDir, s.ResolveOutputDir(ParseTableKey(key).GoName())),
-			QueryParameterLimit: limit, Constants: columns || cfg.Constants != nil, IncludeColumnNames: columns,
+			InferPrimaryKey:     cfg.needsPrimaryKey(s.Defaults),
+			Key:                 key,
+			QueryParameterLimit: limit,
+			Constants:           columns || cfg.Constants != nil,
+			IncludeColumnNames:  columns,
+		}
+		t.QueriesDir, t.QueriesSource = s.queriesDir(key)
+		if cfg.OutputDir != "" {
+			t.OutputDir, t.OutputSource = cfg.OutputDir, "tables."+key+".output_dir"
+		} else {
+			t.OutputDir, t.OutputSource = s.outputDir(ParseTableKey(key).GoName())
 		}
 		if cfg.Sqlc != nil && cfg.Sqlc.QueryParameterLimit != nil {
 			t.QueryParameterLimit = cfg.Sqlc.QueryParameterLimit
@@ -55,4 +62,17 @@ func (t TableConfig) WriteColumnOptions(defaults *CrudDefaultsConfig) (infer, sk
 		skipDefaults = *t.SkipDefaultColumns
 	}
 	return infer, skipDefaults
+}
+
+// DeclaredMethod returns the table settings before inheritance, including
+// explicit overrides that happen to equal their default.
+func (c *TableCrudConfig) DeclaredMethod(name string) MethodConfig {
+	methods := c.declared
+	if methods == nil {
+		methods = c.Methods
+	}
+	if m := methods[name]; m != nil {
+		return *m
+	}
+	return MethodConfig{}
 }
