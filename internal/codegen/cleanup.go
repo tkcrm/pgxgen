@@ -136,8 +136,15 @@ func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry 
 		if r.readErr != nil {
 			return r.readErr
 		}
-		if r.original != nil && (r.dest != dest || item.SHA256 != digest(r.Existing) || !item.generated(path, r.Existing)) {
-			return fmt.Errorf("refusing to change modified or unrecognized output %q", path)
+		// Check reports user edits as drift. Keep every path and ownership
+		// check in force, including for obsolete files.
+		if r.original != nil {
+			if r.dest != dest {
+				return fmt.Errorf("auto_clean output path %q changed during generation", path)
+			}
+			if !c.opts.checking && (item.SHA256 != digest(r.Existing) || !item.generated(path, r.Existing)) {
+				return fmt.Errorf("refusing to change modified or unrecognized output %q", path)
+			}
 		}
 		c.pending[path] = r
 	}
@@ -204,7 +211,7 @@ func (c *cleanupPlan) track(stage string, schemas []string, r *GenerationResult)
 		if !tracked || old.Retired {
 			return fmt.Errorf("auto_clean refuses to adopt untracked file %q: save and move known generated outputs aside before enabling cleanup", path)
 		}
-		if old.SHA256 != digest(r.Existing) {
+		if !c.opts.checking && old.SHA256 != digest(r.Existing) {
 			return fmt.Errorf("auto_clean output %q changed during generation", path)
 		}
 	}

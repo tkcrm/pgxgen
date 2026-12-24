@@ -16,9 +16,10 @@ import (
 
 // GenerateOpts controls what to generate.
 type GenerateOpts struct {
-	DryRun  bool
-	Debug   bool
-	Targets []string // crud, models, constants, sqlc, all (empty = all)
+	checking bool // Check only. Compare edits without authorizing writes.
+	DryRun   bool
+	Debug    bool
+	Targets  []string // crud, models, constants, sqlc, all (empty = all)
 }
 
 // Orchestrator runs all generators in correct order.

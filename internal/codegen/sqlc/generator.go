@@ -61,7 +61,11 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 		return nil
 	}
 
-	pgxgenDir := filepath.Join(g.configDir, ".pgxgen")
+	projectDir := filepath.Join(g.configDir, ".pgxgen")
+	pgxgenDir := projectDir
+	if stage != nil && stage.checkDir != "" {
+		pgxgenDir = stage.checkDir
+	}
 	err := os.Mkdir(pgxgenDir, 0o755)
 	if err != nil && !errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("create .pgxgen dir: %w", err)
@@ -89,7 +93,7 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 			return err
 		}
 	}
-	if err := resolveQueries(ctx, pgxgenDir, cfg.SQL, queries, stage); err != nil {
+	if err := resolveQueries(ctx, projectDir, cfg.SQL, queries, stage); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -99,7 +103,7 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 	if stage != nil {
 		active = stage.config
 	}
-	if err := workspace.prepareSchema(ctx, pgxgenDir, &active); err != nil {
+	if err := workspace.prepareSchema(ctx, projectDir, &active); err != nil {
 		return err
 	}
 	data, err := yaml.Marshal(active)
@@ -111,12 +115,10 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 		return err
 	}
 	defer func() { result = errors.Join(result, path.Remove()) }()
-	if schema.Sqlc != nil && schema.Sqlc.KeepGeneratedConfig {
-		if workspace.root.Path != "" {
-			data, err = yaml.Marshal(cfg)
-			if err != nil {
-				return fmt.Errorf("marshal sqlc snapshot: %w", err)
-			}
+	if workspace.checkDir == "" && schema.Sqlc != nil && schema.Sqlc.KeepGeneratedConfig {
+		data, err = yaml.Marshal(cfg)
+		if err != nil {
+			return fmt.Errorf("marshal sqlc snapshot: %w", err)
 		}
 		snapshot := filepath.Join(pgxgenDir, snapshotName(schema.Name, data))
 		if err := keepSnapshot(snapshot, data); err != nil {
@@ -132,7 +134,7 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 		return err
 	}
 	if stage != nil {
-		if err := stage.collect(ctx, cfg); err != nil {
+		if err := stage.collect(ctx, projectDir, cfg); err != nil {
 			return err
 		}
 	}

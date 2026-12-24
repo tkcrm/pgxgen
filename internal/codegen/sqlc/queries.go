@@ -65,7 +65,12 @@ func resolveQueries(ctx context.Context, configDir string, entries []sqlcSQLEntr
 			owners[key] = out
 			rel, err := filepath.Rel(dir, file)
 			if err != nil {
-				return err
+				if stage == nil {
+					return err
+				}
+				// Staged inputs may be on another volume. Keep the
+				// absolute path in the snapshot and copy the input.
+				rel = file
 			}
 			unique = append(unique, rel)
 			data := query.Content
@@ -76,6 +81,12 @@ func resolveQueries(ctx context.Context, configDir string, entries []sqlcSQLEntr
 				}
 			}
 			if stage != nil {
+				if stage.checkDir != "" {
+					// Preserve handwritten input names for sqlc diagnostics.
+					if rel, err = filepath.Rel(stage.checkDir, file); err != nil {
+						rel = file
+					}
+				}
 				if err := stage.addQuery(i, rel, data, generated); err != nil {
 					return err
 				}
