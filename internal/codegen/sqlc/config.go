@@ -2,9 +2,7 @@ package sqlc
 
 import (
 	"fmt"
-	"maps"
 	"path/filepath"
-	"slices"
 
 	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
@@ -38,11 +36,13 @@ func (paths queryPaths) MarshalYAML() (any, error) {
 }
 
 type sqlcSQLEntry struct {
-	selected []string   // explicit input files after removing obsolete generated SQL
-	Schema   string     `yaml:"schema"`
-	Queries  queryPaths `yaml:"queries"`
-	Engine   string     `yaml:"engine"`
-	Gen      sqlcGen    `yaml:"gen"`
+	selected    []string        // frozen input files, including planned SQL
+	plannedOnly map[string]bool // files absent on disk that a template may omit
+	filtered    bool            // keep explicit snapshot paths when excluding obsolete inputs
+	Schema      string          `yaml:"schema"`
+	Queries     queryPaths      `yaml:"queries"`
+	Engine      string          `yaml:"engine"`
+	Gen         sqlcGen         `yaml:"gen"`
 }
 
 type sqlcGen struct {
@@ -73,16 +73,20 @@ type sqlcGenGo struct {
 // buildSQLCConfig constructs a sqlc.yaml config from a pgxgen v2 schema.
 // Relative paths start with "../" because the sqlc config lives in .pgxgen/.
 func buildSQLCConfig(configDir string, schema *config.SchemaConfig) (*sqlcConfig, error) {
+	return buildConfig(configDir, schema, schema.ResolvedTables(), false)
+}
+
+func buildConfig(configDir string, schema *config.SchemaConfig, tables []config.TableSettings, dryRun bool) (*sqlcConfig, error) {
 	dir, err := filepath.Abs(configDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve config directory: %w", err)
 	}
-	entries, err := buildEntries(dir, schema)
+	entries, err := buildEntries(dir, schema, tables)
 	if err != nil {
 		return nil, err
 	}
 	cfg := &sqlcConfig{Version: "2", SQL: entries}
-	if len(cfg.SQL) == 0 {
+	if dryRun || len(cfg.SQL) == 0 {
 		return cfg, nil
 	}
 	var modelsImport string
@@ -161,7 +165,7 @@ func buildSQLCConfig(configDir string, schema *config.SchemaConfig) (*sqlcConfig
 	return cfg, nil
 }
 
-func buildEntries(dir string, schema *config.SchemaConfig) ([]sqlcSQLEntry, error) {
+func buildEntries(dir string, schema *config.SchemaConfig, tables []config.TableSettings) ([]sqlcSQLEntry, error) {
 	// Each output package must have a single sqlc invocation, and each query
 	// directory must belong to just one package.
 	type source struct {
@@ -174,30 +178,12 @@ func buildEntries(dir string, schema *config.SchemaConfig) ([]sqlcSQLEntry, erro
 	var modelsDir string
 	defaults := getDefaults(schema)
 
-	// Sort table names for deterministic output
-	tableNames := slices.Sorted(maps.Keys(schema.Tables))
-
-	for _, tableName := range tableNames {
-		tableConfig := schema.Tables[tableName]
-		parts := config.ParseTableKey(tableName)
-
-		// Use Go name for directory resolution (schema-prefixed when applicable)
-		goName := parts.GoName()
-		queriesDir := schema.ResolveQueriesDir(tableName)
-
-		outputDir := schema.ResolveOutputDir(goName)
-		if tableConfig.OutputDir != "" {
-			outputDir = tableConfig.OutputDir
-		}
-
+	for _, table := range tables {
+		tableName, queriesDir, outputDir := table.Key, table.QueriesDir, table.OutputDir
 		if queriesDir == "" || outputDir == "" {
 			continue
 		}
-
-		limit := defaults.QueryParameterLimit
-		if tableConfig.Sqlc != nil && tableConfig.Sqlc.QueryParameterLimit != nil {
-			limit = tableConfig.Sqlc.QueryParameterLimit
-		}
+		limit := table.QueryParameterLimit
 		out, err := outputpath.Resolve(dir, outputDir)
 		if err != nil {
 			return nil, fmt.Errorf("resolve output_dir %q for table %q: %w", outputDir, tableName, err)

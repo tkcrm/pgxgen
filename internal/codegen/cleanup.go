@@ -16,14 +16,27 @@ import (
 )
 
 type cleanupPlan struct {
-	o                  *Orchestrator
-	opts               GenerateOpts
-	root               string
-	file               GenerationResult
-	history            manifest
-	enabled, protected map[string]bool
-	claims             map[string]*outputClaims
-	pending            map[string]GenerationResult
+	configDir, configName string
+	opts                  GenerateOpts
+	root                  string
+	file                  GenerationResult
+	history               manifest
+	enabled, protected    map[string]bool
+	claims                map[string]*outputClaims
+	pending               map[string]GenerationResult
+}
+
+// A render may retire outputs or discover new claims. Keep the original
+// manifest, pending comparisons and lookup cache intact for another render.
+func (c *cleanupPlan) forRender() *cleanupPlan {
+	if c == nil {
+		return nil
+	}
+	next := *c
+	next.history.Outputs = maps.Clone(c.history.Outputs)
+	next.pending = maps.Clone(c.pending)
+	next.claims = maps.Clone(c.claims)
+	return &next
 }
 
 func (c *cleanupPlan) owns(schemas []string) bool {
@@ -36,7 +49,7 @@ func (c *cleanupPlan) owns(schemas []string) bool {
 }
 
 func (c *cleanupPlan) relative(path string) (string, error) {
-	root, err := filepath.Abs(c.o.configDir)
+	root, err := filepath.Abs(c.configDir)
 	if err != nil {
 		return "", err
 	}
@@ -57,9 +70,7 @@ func (c *cleanupPlan) check(path, dest string, owner artifact) error {
 
 // Inspect selected records before staging any query. Unselected records
 // remain in the next manifest with their previous digests.
-func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry *outputRegistry) error {
-	planned, removed := sqlcgen.QueryOverlay{}, sqlcgen.QueryOverlay{}
-	stale := make(map[string]bool)
+func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry *outputRegistry, planned, removed sqlcgen.QueryOverlay, stale map[string]bool) error {
 	seen := map[string]bool{}
 	for _, in := range inputs {
 		if err := ctx.Err(); err != nil {
@@ -77,15 +88,8 @@ func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry 
 			}
 			c.protected[key] = true
 		}
-		for path := range in.queryScopes {
-			key, err := outputpath.Resolve("", path)
-			if err != nil {
-				return err
-			}
-			planned[key] = sqlcgen.File{Path: path}
-		}
 	}
-	config, err := outputpath.Resolve(c.o.configDir, c.o.configName)
+	config, err := outputpath.Resolve(c.configDir, c.configName)
 	if err != nil {
 		return err
 	}
@@ -95,8 +99,8 @@ func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry 
 			return err
 		}
 		item := c.history.Outputs[path]
-		selected := c.o.shouldRun(item.Stage, c.opts) && c.owns(item.Schemas)
-		full := c.o.resolvePath(filepath.FromSlash(path))
+		selected := c.opts.includes(item.Stage) && c.owns(item.Schemas)
+		full := filepath.Join(c.configDir, filepath.FromSlash(path))
 		if item.Retired {
 			// A retired record can justify an empty source, never a claim on
 			// the path or on a file created there by a different owner.
@@ -137,37 +141,21 @@ func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry 
 		}
 		c.pending[path] = r
 	}
-	if err := c.checkQueryAliases(ctx, inputs, stale); err != nil {
-		return err
-	}
-	for _, in := range inputs {
-		if in.sqlc == nil {
-			continue
-		}
-		if err := in.sqlc.SelectQueries(ctx, c.o.configDir, planned, removed, stale, registry.checkAlias); err != nil {
-			return fmt.Errorf("schema %q queries_dir: %w", in.schema.Name, err)
-		}
-	}
-	return nil
+	return c.checkQueryAliases(ctx, inputs, stale)
 }
 
-func (c *cleanupPlan) preview(ctx context.Context, inputs []*schemaInput, queries sqlcgen.QueryOverlay) error {
-	for _, in := range inputs {
-		if in.sqlc == nil {
-			continue
-		}
-		files, err := in.sqlc.PreviewOutputs(ctx, c.o.configDir, queries)
-		if err != nil {
+func (c *cleanupPlan) preview(ctx context.Context, in *schemaInput, queries sqlcgen.QueryOverlay) error {
+	files, err := in.sqlc.PreviewOutputs(ctx, c.configDir, queries)
+	if err != nil {
+		return err
+	}
+	for _, output := range files {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for _, output := range files {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			r := PrepareResult(output, nil)
-			if err := c.track("sqlc", []string{in.schema.Name}, &r); err != nil {
-				return err
-			}
+		r := PrepareResult(output, nil)
+		if err := c.track("sqlc", []string{in.schema.Name}, &r); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -326,8 +314,8 @@ func (c *cleanupPlan) checkQueryAliases(ctx context.Context, inputs []*schemaInp
 		if in.sqlc != nil {
 			continue
 		}
-		for key := range in.schema.Tables {
-			if source := in.schema.ResolveQueriesDir(key); source != "" {
+		for _, table := range in.tables {
+			if source := table.QueriesDir; source != "" {
 				sources[source] = true
 			}
 		}
@@ -345,7 +333,7 @@ func (c *cleanupPlan) checkQueryAliases(ctx context.Context, inputs []*schemaInp
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		files, err := sqlcgen.QueryFiles(c.o.configDir, source)
+		files, err := sqlcgen.QueryFiles(c.configDir, source)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}

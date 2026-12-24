@@ -159,7 +159,7 @@ func (o *Orchestrator) loadCleanup(opts GenerateOpts) (*cleanupPlan, error) {
 		return nil, err
 	}
 	c := &cleanupPlan{
-		o: o, opts: opts, root: root, enabled: enabled,
+		configDir: o.configDir, configName: o.configName, opts: opts, root: root, enabled: enabled,
 		history: manifest{Version: 1, Config: o.configName, Outputs: map[string]artifact{}},
 		claims:  map[string]*outputClaims{}, pending: map[string]GenerationResult{}, protected: map[string]bool{},
 	}
@@ -260,8 +260,8 @@ func (c *cleanupPlan) readClaims(root string) (*outputClaims, error) {
 		if file.dest != file.Path {
 			return nil, fmt.Errorf("unsafe auto_clean manifest path %q", file.Path)
 		}
-		if root == c.root && entry.Name() == manifestName(c.o.configName) {
-			if m.Config != c.o.configName {
+		if root == c.root && entry.Name() == manifestName(c.configName) {
+			if m.Config != c.configName {
 				return nil, errors.New("wrong auto_clean manifest owner")
 			}
 			c.file = file

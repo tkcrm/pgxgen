@@ -229,9 +229,7 @@ func TestAutoCleanPartialAndRollback(t *testing.T) {
 	opts := GenerateOpts{}
 	plan, err := o.prepare(t.Context(), opts)
 	require.NoError(t, err)
-	results, err := o.render(t.Context(), plan, opts)
-	require.NoError(t, err)
-	results, err = plan.cleanup.finish(results, false)
+	results, err := o.render(t.Context(), plan)
 	require.NoError(t, err)
 	err = applyResults(t.Context(), results, func(src, dst string) error {
 		if filepath.Base(dst) == manifestName(o.configName) {

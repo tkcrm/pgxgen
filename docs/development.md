@@ -46,6 +46,46 @@ Schema with jv. The tests compare each file with the CLI output, run
 `validate` and `generate` with its migration, and compile the resulting
 packages in a temporary module.
 
+## Generation plan
+
+Validation, generation and watch use the same planner in
+[`internal/codegen/plan.go`](../internal/codegen/plan.go). Each invocation
+builds a fresh plan from the merged configuration. Planning reads existing
+files and ownership records, parses each schema once and creates no files
+or directories. Table keys and method names are sorted. Schema order and
+the order of custom queries follow the configuration.
+
+The plan ties effective table settings and CRUD template data to their
+output paths. It groups constants by physical directory and sqlc inputs by
+output package, including the overrides and model import for a full run.
+All schemas register their outputs before the planner selects query files.
+A query package can therefore consume SQL from a later schema on the
+first run. A partial target uses only the requested producers. For example,
+`generate crud` writes SQL without invoking sqlc.
+
+[`Orchestrator.render`](../internal/codegen/orchestrator.go) follows the
+planned steps. It renders CRUD, custom SQL and models in schema order,
+then shared constants, then sqlc packages. Each render starts with fresh
+query name scopes and a private copy of the cleanup state. Reuse a plan
+only while its configuration and input files stay unchanged.
+
+- `PrepareResult` compares each proposed file with the existing output.
+  Cleanup adds obsolete files and the new ownership manifest to the
+  resulting changes.
+- A dry run skips sqlc and module import resolution. With cleanup enabled it
+  estimates sqlc filenames from the query annotations.
+- A full render runs the embedded sqlc worker once per schema with active
+  packages. Its private workspace is temporary. An explicitly requested
+  `keep_generated_config` snapshot remains available for debugging.
+- `WriteResultsContext` applies all changes together after a successful
+  render. Preview prints changes without applying them.
+
+Run the focused planning and worker checks with
+
+```sh
+go test -count=2 ./internal/codegen/... -run 'Test(GenerationPlan|SQLCInputsFromLaterSchema|RenderSamePlanTwice|SharedPackage)'
+```
+
 ## Local checks
 
 ```sh
