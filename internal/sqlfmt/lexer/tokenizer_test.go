@@ -444,3 +444,15 @@ func TestTokenizeFileSeparators(t *testing.T) {
 		})
 	}
 }
+
+func TestStatementsPreserveSource(t *testing.T) {
+	const first = "/* multi;line */\n-- name: A :one\nSELECT 'a'\n'b'"
+	const second = "\n -- indented\nSELECT $s$;é$s$"
+	for _, ending := range []string{"", ";;\n-- trailing comment;"} {
+		got, err := Statements(first+";"+second+ending, DialectPostgreSQL)
+		require.NoError(t, err)
+		require.Equal(t, []string{first, second}, got)
+	}
+	_, err := Tokenize(first, DialectPostgreSQL)
+	require.ErrorContains(t, err, "adjacent PostgreSQL literals")
+}

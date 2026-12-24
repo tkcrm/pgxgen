@@ -25,9 +25,43 @@ func Tokenize(sql string, dialect Dialect) ([]Token, error) {
 	return tokens, err
 }
 
+// Statements preserves the original SQL lines for metadata analysis, without
+// formatter-only restrictions on adjacent PostgreSQL literals. Ignore empty
+// statements and trailing comments that have no following statement.
+func Statements(sql string, dialect Dialect) ([]string, error) {
+	tokens, separators, err := tokenizeFile(sql, dialect, false)
+	if err != nil {
+		return nil, err
+	}
+	statements := make([]string, 0, len(separators)+1)
+	start := 0
+	hasSQL := false
+	for _, tok := range tokens {
+		switch tok.Type {
+		case COMMENT:
+		case SEMICOLON, EOF:
+			end := len(sql)
+			if tok.Type == SEMICOLON {
+				end, separators = separators[0], separators[1:]
+			}
+			if hasSQL {
+				statements = append(statements, sql[start:end])
+			}
+			start, hasSQL = end+1, false
+		default:
+			hasSQL = true
+		}
+	}
+	return statements, nil
+}
+
 // TokenizeFile also returns the byte offsets of statement separators. Use the
 // reader position, since tokens can contain normalized keywords and operators.
 func TokenizeFile(sql string, dialect Dialect) ([]Token, []int, error) {
+	return tokenizeFile(sql, dialect, true)
+}
+
+func tokenizeFile(sql string, dialect Dialect, format bool) ([]Token, []int, error) {
 	if !utf8.ValidString(sql) {
 		return nil, nil, errors.New("invalid UTF-8 in SQL")
 	}
@@ -51,7 +85,7 @@ func TokenizeFile(sql string, dialect Dialect) ([]Token, []int, error) {
 		}
 		// PostgreSQL concatenates adjacent quoted strings only when separated
 		// by a newline. The formatter cannot safely normalize that whitespace.
-		if dialect == DialectPostgreSQL && previous == STRING && token.Type == STRING && strings.HasPrefix(token.Value, "'") {
+		if format && dialect == DialectPostgreSQL && previous == STRING && token.Type == STRING && strings.HasPrefix(token.Value, "'") {
 			return nil, nil, errors.New("cannot reflow adjacent PostgreSQL literals")
 		}
 		if token.Type != COMMENT {
