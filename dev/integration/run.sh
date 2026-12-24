@@ -23,15 +23,20 @@ for engine in "${@:-sqlite}"; do
             adapter=pgx
             driver=pgx/v5
             timestamp=timestamptz
+            generated_key="INTEGER GENERATED ALWAYS AS IDENTITY"
             psql --version
             go test -count=1 -v -timeout=3m ./internal/codegen ./internal/sqlparser \
-                -run '^(TestPostgreSQLUpdateBalance|TestPostgresRenamedColumnDDL|TestPostgresSchemaRestore|TestPostgresIdentity|TestPostgresIdentityQualified)$'
+                -run '^(TestPostgreSQLUpdateBalance|TestPostgresRenamedColumnDDL|TestPostgresSchemaRestore|TestPostgresIdentity|TestPostgresIdentityQualified|TestWriteColumnsSerialGeneratedDDL)$'
             ;;
         mysql)
             : "${PGXGEN_TEST_MYSQL_DSN:?set a disposable MySQL test DSN}"
             timestamp="TIMESTAMP NULL"
+            generated_key="INTEGER AUTO_INCREMENT"
             ;;
-        sqlite) timestamp=DATETIME ;;
+        sqlite)
+            timestamp=DATETIME
+            generated_key=INTEGER
+            ;;
         *) echo "Unsupported engine: $engine" >&2; exit 1 ;;
     esac
 
@@ -53,18 +58,24 @@ for engine in "${@:-sqlite}"; do
         "$project/base/pgxgen.yaml" > "$project/pgxgen.yaml"
     generate "$project"
 
+    mkdir "$project/writes"
+    sed -e "s/ENGINE/$engine/g" -e "s|DRIVER|$driver|g" dev/integration/testdata/write_columns.yaml.tmpl > "$project/writes/pgxgen.yaml"
+    sed "s/GENERATED_KEY/$generated_key/g" dev/integration/testdata/write_columns.sql > "$project/writes/writes.sql"
+    generate "$project/writes"
+
     mkdir "$project/roles"
     sed -e "s/ENGINE/$engine/g" -e "s|DRIVER|$driver|g" dev/integration/testdata/roles.yaml.tmpl > "$project/roles/pgxgen.yaml"
     sed "s/SOFT_TIMESTAMP/$timestamp/" dev/integration/testdata/roles.sql > "$project/roles/roles.sql"
     generate "$project/roles"
 
-    cp dev/integration/database.go dev/integration/testdata/{crud,roles,"$adapter"}_test.go "$project/base/"
+    cp dev/integration/database.go dev/integration/testdata/{crud,write_columns,roles,"$adapter"}_test.go "$project/base/"
     go -C "$project" build -mod=readonly ./...
     PGXGEN_TEST_ENGINE="$engine" go -C "$project" test -mod=readonly -count=1 -v -timeout=1m ./base
 
     cp -R "$project" "$project.snapshot"
     "$work/pgxgen" --config "$project/base/pgxgen.yaml" generate
     "$work/pgxgen" --config "$project/pgxgen.yaml" generate
+    "$work/pgxgen" --config "$project/writes/pgxgen.yaml" generate
     "$work/pgxgen" --config "$project/roles/pgxgen.yaml" generate
     diff -ru "$project.snapshot" "$project"
 done

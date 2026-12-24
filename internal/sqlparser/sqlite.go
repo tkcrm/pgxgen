@@ -65,14 +65,16 @@ func (p *sqliteParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 type sqliteStmt any
 
 type sqliteCreateTable struct {
-	Schema      string
-	Name        string
-	IfNotExists bool
-	Columns     []*catalog.Column
-	PrimaryKey  *catalog.PrimaryKey
-	ForeignKeys []*catalog.ForeignKey
-	Uniques     []*catalog.UniqueConstraint
-	Checks      []*catalog.CheckConstraint
+	Schema       string
+	Name         string
+	IfNotExists  bool
+	WithoutRowID bool
+	Strict       bool
+	Columns      []*catalog.Column
+	PrimaryKey   *catalog.PrimaryKey
+	ForeignKeys  []*catalog.ForeignKey
+	Uniques      []*catalog.UniqueConstraint
+	Checks       []*catalog.CheckConstraint
 }
 
 type sqliteAlterTable struct {
@@ -132,9 +134,49 @@ func (el *sqliteErrorListener) SyntaxError(_ antlr.Recognizer, _ any, line, colu
 	el.err = fmt.Sprintf("line %d column %d: %s", line, column+1, msg)
 }
 
+// SQLite permits unparenthesized names (including double-quoted names)
+// as string defaults. The grammar otherwise consumes DEFAULT and even a
+// preceding NOT NULL as part of the type name. Keep the original token's
+// text, position and quoting while exposing its literal role to ANTLR.
+type sqliteDefaultLiteral struct{ antlr.Token }
+
+func (sqliteDefaultLiteral) GetTokenType() int { return sqliteparser.SQLiteLexerSTRING_LITERAL }
+
+type sqliteSchemaLexer struct {
+	antlr.Lexer
+	afterDefault bool
+	afterSet     bool
+}
+
+func (l *sqliteSchemaLexer) NextToken() antlr.Token {
+	tok := l.Lexer.NextToken()
+	if tok.GetChannel() != antlr.TokenDefaultChannel {
+		return tok
+	}
+	kind := tok.GetTokenType()
+	if l.afterDefault && sqliteDefaultName(kind) {
+		tok = sqliteDefaultLiteral{tok}
+	}
+	l.afterDefault = !l.afterSet && kind == sqliteparser.SQLiteLexerDEFAULT_
+	l.afterSet = kind == sqliteparser.SQLiteLexerSET_
+	return tok
+}
+
+// SQLite also accepts non-reserved keywords as names, e.g. DEFAULT no.
+// Keep INSERT ... DEFAULT VALUES, FK SET DEFAULT and native literals intact.
+func sqliteDefaultName(kind int) bool {
+	switch kind {
+	case sqliteparser.SQLiteLexerVALUES_, sqliteparser.SQLiteLexerNULL_, sqliteparser.SQLiteLexerTRUE_, sqliteparser.SQLiteLexerFALSE_,
+		sqliteparser.SQLiteLexerCURRENT_DATE_, sqliteparser.SQLiteLexerCURRENT_TIME_, sqliteparser.SQLiteLexerCURRENT_TIMESTAMP_:
+		return false
+	}
+	// The generated lexer groups all keywords immediately before IDENTIFIER.
+	return kind >= sqliteparser.SQLiteLexerABORT_ && kind <= sqliteparser.SQLiteLexerIDENTIFIER
+}
+
 func sqliteParse(sql string) ([]sqliteStmt, error) {
 	input := antlr.NewInputStream(sql)
-	lexer := sqliteparser.NewSQLiteLexer(input)
+	lexer := &sqliteSchemaLexer{Lexer: sqliteparser.NewSQLiteLexer(input)}
 	stream := antlr.NewCommonTokenStream(lexer, 0)
 	pp := sqliteparser.NewSQLiteParser(stream)
 	el := &sqliteErrorListener{}
@@ -190,6 +232,55 @@ func convertSqliteStmt(s sqliteparser.ISql_stmtContext) (sqliteStmt, error) {
 	return nil, nil
 }
 
+// With no declared type ANTLR can read the first constraint as a type
+// name (e.g. GENERATED ALWAYS). Try the constraint rule at the same token
+// and accept it only when it consumes the whole remainder of the column.
+func sqliteUntypedConstraints(def *sqliteparser.Column_defContext) []sqliteparser.IColumn_constraintContext {
+	start := def.Type_name().GetStart()
+	switch start.GetTokenType() {
+	case sqliteparser.SQLiteLexerDEFAULT_, sqliteparser.SQLiteLexerGENERATED_, sqliteparser.SQLiteLexerAS_,
+		sqliteparser.SQLiteLexerNOT_, sqliteparser.SQLiteLexerCONSTRAINT_, sqliteparser.SQLiteLexerPRIMARY_,
+		sqliteparser.SQLiteLexerUNIQUE_, sqliteparser.SQLiteLexerCHECK_, sqliteparser.SQLiteLexerCOLLATE_, sqliteparser.SQLiteLexerREFERENCES_:
+	default:
+		return nil
+	}
+
+	stream := def.GetParser().GetTokenStream()
+	defer stream.Seek(stream.Index())
+	stream.Seek(start.GetTokenIndex())
+	parser := sqliteparser.NewSQLiteParser(stream)
+	el := &sqliteErrorListener{}
+	parser.RemoveErrorListeners()
+	parser.AddErrorListener(el)
+	var constraints []sqliteparser.IColumn_constraintContext
+	for stream.Index() <= def.GetStop().GetTokenIndex() {
+		pos := stream.Index()
+		c := parser.Column_constraint()
+		if el.err != "" || stream.Index() <= pos || c.GetStop().GetTokenIndex() > def.GetStop().GetTokenIndex() {
+			return nil
+		}
+		constraints = append(constraints, c)
+	}
+	return constraints
+}
+
+func sqliteColumn(def *sqliteparser.Column_defContext) (*catalog.Column, []sqliteparser.IColumn_constraintContext) {
+	col := &catalog.Column{Name: sqliteIdentifier(def.Column_name().GetText())}
+	constraints := def.AllColumn_constraint()
+	if typ := def.Type_name(); typ != nil {
+		if recovered := sqliteUntypedConstraints(def); recovered != nil {
+			constraints = recovered
+		} else {
+			col.Type = typ.GetText()
+			col.FullType = typ.GetStart().GetInputStream().GetText(typ.GetStart().GetStart(), typ.GetStop().GetStop())
+			return col, constraints
+		}
+	}
+	col.SQLiteUntyped = true
+	col.Type, col.FullType = "any", "any"
+	return col, constraints
+}
+
 func convertSqliteCreateTable(n sqliteparser.ICreate_table_stmtContext) (*sqliteCreateTable, error) {
 	ct := &sqliteCreateTable{
 		IfNotExists: n.EXISTS_() != nil,
@@ -208,19 +299,10 @@ func convertSqliteCreateTable(n sqliteparser.ICreate_table_stmtContext) (*sqlite
 			continue
 		}
 
-		typeName := "any"
-		if def.Type_name() != nil {
-			typeName = def.Type_name().GetText()
-		}
-
-		col := &catalog.Column{
-			Name:     sqliteIdentifier(def.Column_name().GetText()),
-			Type:     typeName,
-			FullType: typeName,
-		}
+		col, constraints := sqliteColumn(def)
 
 		// Process column constraints
-		for _, ic := range def.AllColumn_constraint() {
+		for _, ic := range constraints {
 			constraint, ok := ic.(*sqliteparser.Column_constraintContext)
 			if !ok {
 				continue
@@ -273,37 +355,42 @@ func convertSqliteCreateTable(n sqliteparser.ICreate_table_stmtContext) (*sqlite
 	if primaryKeys > 1 && ct.PrimaryKey != nil {
 		ct.PrimaryKey.Unresolved = "multiple PRIMARY KEY declarations"
 	}
-	if autoIncrement {
-		if primaryKeys != 1 {
-			return nil, fmt.Errorf("%s: multiple PRIMARY KEY constraints with AUTOINCREMENT", ct.Name)
-		}
-		if err := ct.setAutoIncrement(n); err != nil {
-			return nil, err
-		}
+	if autoIncrement && primaryKeys != 1 {
+		return nil, fmt.Errorf("%s: multiple PRIMARY KEY constraints with AUTOINCREMENT", ct.Name)
+	}
+	if err := ct.resolveKey(n, autoIncrement); err != nil {
+		return nil, err
 	}
 	return ct, nil
 }
 
-func (ct *sqliteCreateTable) setAutoIncrement(n sqliteparser.ICreate_table_stmtContext) error {
+func (ct *sqliteCreateTable) resolveKey(n sqliteparser.ICreate_table_stmtContext, autoIncrement bool) error {
 	for _, option := range n.AllTable_option() {
-		if option.WITHOUT_() != nil {
-			return fmt.Errorf("%s: AUTOINCREMENT is not allowed on a WITHOUT ROWID table", ct.Name)
+		ct.WithoutRowID = ct.WithoutRowID || option.WITHOUT_() != nil
+		ct.Strict = ct.Strict || option.STRICT_() != nil
+	}
+	if autoIncrement && ct.WithoutRowID {
+		return fmt.Errorf("%s: AUTOINCREMENT is not allowed on a WITHOUT ROWID table", ct.Name)
+	}
+	for i, col := range ct.Columns {
+		if !col.IsPrimary {
+			continue
+		}
+		// GetText concatenates adjacent names, so INT EGER would look like INTEGER.
+		typ := n.Column_def(i).Type_name()
+		col.RowIDAlias = !ct.WithoutRowID && !col.PrimaryKeyDesc && len(ct.PrimaryKey.Columns) == 1 &&
+			typ != nil && len(typ.AllName()) == 1 && sqliteIdentifierEqual(sqliteOriginalName(col.Type), "INTEGER")
+		col.SQLiteNullableKey = !col.NotNull && !col.RowIDAlias && !ct.WithoutRowID && !ct.Strict
+		col.NotNull = true // Preserve the existing primary key model mapping.
+		if col.RowIDAlias && autoIncrement {
+			col.AutoIncrement = true
+			return nil
 		}
 	}
-	if ct.PrimaryKey != nil && len(ct.PrimaryKey.Columns) == 1 {
-		for i, col := range ct.Columns {
-			if !col.IsPrimary || !sqliteIdentifierEqual(col.Name, ct.PrimaryKey.Columns[0]) {
-				continue
-			}
-			// GetText concatenates adjacent names, so INT EGER would look like INTEGER.
-			typ := n.Column_def(i).Type_name()
-			if typ != nil && len(typ.AllName()) == 1 && sqliteIdentifierEqual(sqliteOriginalName(col.Type), "INTEGER") {
-				col.AutoIncrement = true
-				return nil
-			}
-		}
+	if autoIncrement {
+		return fmt.Errorf("%s: AUTOINCREMENT requires a single INTEGER PRIMARY KEY", ct.Name)
 	}
-	return fmt.Errorf("%s: AUTOINCREMENT requires a single INTEGER PRIMARY KEY", ct.Name)
+	return nil
 }
 
 // sqliteProcessColumnConstraint extracts constraint info from a column-level constraint.
@@ -311,11 +398,15 @@ func sqliteProcessColumnConstraint(col *catalog.Column, c *sqliteparser.Column_c
 	if c.PRIMARY_() != nil && c.KEY_() != nil {
 		col.IsPrimary = true
 		col.AutoIncrement = c.AUTOINCREMENT_() != nil
-		col.NotNull = true
+		col.PrimaryKeyDesc = c.Asc_desc() != nil && c.Asc_desc().DESC_() != nil
 		return
 	}
 	if c.NOT_() != nil && c.NULL_() != nil {
 		col.NotNull = true
+		return
+	}
+	if c.AS_() != nil {
+		col.Generated = &catalog.GeneratedColumn{Expression: sqliteExpressionText(c.Expr()), Stored: c.STORED_() != nil}
 		return
 	}
 	if c.DEFAULT_() != nil {
@@ -324,7 +415,7 @@ func sqliteProcessColumnConstraint(col *catalog.Column, c *sqliteparser.Column_c
 		} else if lv := c.Literal_value(); lv != nil {
 			col.Default = lv.GetText()
 		} else if expr := c.Expr(); expr != nil {
-			col.Default = expr.GetText()
+			col.Default = "(" + sqliteExpressionText(expr) + ")"
 		}
 		return
 	}
@@ -418,12 +509,11 @@ func sqliteProcessTableConstraint(tc *sqliteparser.Table_constraintContext, ct *
 			}
 		}
 		ct.PrimaryKey = pk
-		// Mark columns as NOT NULL and IsPrimary
+		// Resolve nullability after table options and all constraints.
 		for i, pkCol := range pk.Columns {
 			for _, col := range ct.Columns {
 				if sqliteIdentifierEqual(col.Name, pkCol) {
 					pk.Columns[i] = col.Name
-					col.NotNull = true
 					col.IsPrimary = true
 				}
 			}
@@ -624,19 +714,11 @@ func convertSqliteAlterTable(ctx sqliteparser.IAlter_table_stmtContext) *sqliteA
 	// ADD COLUMN
 	if n.ADD_() != nil {
 		if def, ok := n.Column_def().(*sqliteparser.Column_defContext); ok {
-			typeName := "any"
-			if def.Type_name() != nil {
-				typeName = def.Type_name().GetText()
-			}
-			col := &catalog.Column{
-				Name:     sqliteIdentifier(def.Column_name().GetText()),
-				Type:     typeName,
-				FullType: typeName,
-			}
+			col, constraints := sqliteColumn(def)
 
 			// Process column constraints (including DEFAULT, FK, etc.)
 			tempCT := &sqliteCreateTable{} // temporary holder for FK/unique/check
-			for _, ic := range def.AllColumn_constraint() {
+			for _, ic := range constraints {
 				constraint, ok := ic.(*sqliteparser.Column_constraintContext)
 				if !ok {
 					continue
@@ -650,7 +732,7 @@ func convertSqliteAlterTable(ctx sqliteparser.IAlter_table_stmtContext) *sqliteA
 	}
 
 	// DROP COLUMN
-	if n.DROP_() != nil && n.COLUMN_() != nil {
+	if n.DROP_() != nil {
 		cols := n.AllColumn_name()
 		if len(cols) > 0 {
 			at.DropColumn = sqliteIdentifier(cols[0].GetText())
@@ -729,13 +811,15 @@ func (p *sqliteParser) handleCreateTable(cat *catalog.Catalog, ct *sqliteCreateT
 	}
 
 	table := &catalog.Table{
-		Name:        ct.Name,
-		Schema:      schemaName,
-		Columns:     ct.Columns,
-		PrimaryKey:  ct.PrimaryKey,
-		ForeignKeys: ct.ForeignKeys,
-		Uniques:     ct.Uniques,
-		Checks:      ct.Checks,
+		Name:         ct.Name,
+		Schema:       schemaName,
+		Columns:      ct.Columns,
+		PrimaryKey:   ct.PrimaryKey,
+		WithoutRowID: ct.WithoutRowID,
+		Strict:       ct.Strict,
+		ForeignKeys:  ct.ForeignKeys,
+		Uniques:      ct.Uniques,
+		Checks:       ct.Checks,
 	}
 
 	schema.Tables = append(schema.Tables, table)

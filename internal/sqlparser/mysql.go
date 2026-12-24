@@ -136,6 +136,10 @@ func (p *mysqlParser) convertColumnDef(def *pcast.ColumnDef) *catalog.Column {
 
 	for _, opt := range def.Options {
 		switch opt.Tp {
+		case pcast.ColumnOptionAutoIncrement:
+			col.AutoIncrement = true
+		case pcast.ColumnOptionGenerated:
+			col.Generated = &catalog.GeneratedColumn{Expression: mysqlRestoreNode(opt.Expr), Stored: opt.Stored}
 		case pcast.ColumnOptionNotNull:
 			col.NotNull = true
 		case pcast.ColumnOptionDefaultValue:

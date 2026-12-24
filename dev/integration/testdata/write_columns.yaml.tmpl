@@ -1,0 +1,16 @@
+version: "2"
+schemas:
+  - name: writes
+    engine: ENGINE
+    schema_dir: writes.sql
+    sqlc: {defaults: {sql_package: DRIVER}}
+    defaults:
+      queries_dir: queries
+      output_dir: store
+      crud: {infer_write_columns: true, skip_default_columns: true}
+    tables:
+      bills:
+        primary_column: id
+        crud: {methods: {create: {}, update: {}}}
+      tickets:
+        crud: {methods: {create: {}}}

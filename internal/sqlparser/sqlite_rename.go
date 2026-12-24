@@ -17,6 +17,11 @@ func sqliteExpressionText(expr sqliteparser.IExprContext) string {
 }
 
 func (r *sqliteRename) rewriteExpressions(table *catalog.Table) {
+	for _, col := range table.Columns {
+		if col.Generated != nil {
+			col.Generated.Expression = r.rewrite(col.Generated.Expression)
+		}
+	}
 	for _, check := range table.Checks {
 		check.Expression = r.rewrite(check.Expression)
 	}

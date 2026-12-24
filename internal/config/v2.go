@@ -165,10 +165,12 @@ func (d *DefaultsConfig) resolvePackageName(tableName string) string {
 
 // CrudDefaultsConfig defines default CRUD settings for all tables.
 type CrudDefaultsConfig struct {
-	InferPrimaryKey  bool                     `yaml:"infer_primary_key,omitempty"`
-	AutoClean        bool                     `yaml:"auto_clean,omitempty"`
-	ExcludeTableName bool                     `yaml:"exclude_table_name,omitempty"`
-	Methods          map[string]*MethodConfig `yaml:"methods,omitempty"`
+	InferWriteColumns  bool                     `yaml:"infer_write_columns,omitempty"`
+	SkipDefaultColumns bool                     `yaml:"skip_default_columns,omitempty"`
+	InferPrimaryKey    bool                     `yaml:"infer_primary_key,omitempty"`
+	AutoClean          bool                     `yaml:"auto_clean,omitempty"`
+	ExcludeTableName   bool                     `yaml:"exclude_table_name,omitempty"`
+	Methods            map[string]*MethodConfig `yaml:"methods,omitempty"`
 }
 
 // ConstantsDefaultsConfig defines default constants settings.
@@ -178,15 +180,17 @@ type ConstantsDefaultsConfig struct {
 
 // TableConfig defines per-table settings (crud + constants + sqlc overrides).
 type TableConfig struct {
-	InferPrimaryKey *bool                 `yaml:"infer_primary_key,omitempty"`
-	PrimaryColumn   string                `yaml:"primary_column,omitempty"`
-	PrimaryColumns  []string              `yaml:"primary_columns,omitempty"`
-	QueriesDir      string                `yaml:"queries_dir,omitempty"` // override
-	OutputDir       string                `yaml:"output_dir,omitempty"`  // override
-	Sqlc            *TableSqlcConfig      `yaml:"sqlc,omitempty"`
-	Crud            *TableCrudConfig      `yaml:"crud,omitempty"`
-	Constants       *TableConstantsConfig `yaml:"constants,omitempty"`
-	SoftDelete      *SoftDeleteConfig     `yaml:"soft_delete,omitempty"`
+	InferWriteColumns  *bool                 `yaml:"infer_write_columns,omitempty"`
+	SkipDefaultColumns *bool                 `yaml:"skip_default_columns,omitempty"`
+	InferPrimaryKey    *bool                 `yaml:"infer_primary_key,omitempty"`
+	PrimaryColumn      string                `yaml:"primary_column,omitempty"`
+	PrimaryColumns     []string              `yaml:"primary_columns,omitempty"`
+	QueriesDir         string                `yaml:"queries_dir,omitempty"` // override
+	OutputDir          string                `yaml:"output_dir,omitempty"`  // override
+	Sqlc               *TableSqlcConfig      `yaml:"sqlc,omitempty"`
+	Crud               *TableCrudConfig      `yaml:"crud,omitempty"`
+	Constants          *TableConstantsConfig `yaml:"constants,omitempty"`
+	SoftDelete         *SoftDeleteConfig     `yaml:"soft_delete,omitempty"`
 }
 
 // TableSqlcConfig holds per-table sqlc overrides.

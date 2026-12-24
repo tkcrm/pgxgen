@@ -131,6 +131,11 @@ func (p postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 	}
 
 	p.checkInheritedKeys(cat)
+	for _, schema := range cat.Schemas {
+		for _, table := range schema.Tables {
+			markGeneratedDependencies(table)
+		}
+	}
 	if err := finishPostgresViews(cat, viewQueries); err != nil {
 		return nil, err
 	}
@@ -224,6 +229,7 @@ func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) erro
 				return fmt.Errorf("column %q.%q: array of %s is not supported", table.Name, col.Name, col.Type)
 			}
 			col.TypeRef = catalog.TypeRef{Schema: "pg_catalog", Name: typ}
+			col.SerialType = col.FullType
 			col.NotNull = true
 		}
 	}
@@ -234,6 +240,12 @@ func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) erro
 			continue
 		}
 		switch c.Contype {
+		case pg.ConstrType_CONSTR_GENERATED:
+			expression := deparseExpr(c.RawExpr)
+			if expression == "" {
+				return fmt.Errorf("generated column %q.%q has an unsupported expression", table.Name, col.Name)
+			}
+			col.Generated = &catalog.GeneratedColumn{Expression: expression, Stored: c.GeneratedKind == "s"}
 		case pg.ConstrType_CONSTR_IDENTITY:
 			if err := addPostgresIdentity(col, c); err != nil {
 				return fmt.Errorf("identity column %q.%q: %w", table.Name, col.Name, err)
@@ -543,7 +555,7 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 				return fmt.Errorf("identity column %q.%q: %w", table.Name, c.Name, err)
 			}
 		case pg.AlterTableType_AT_DropColumn:
-			if err := dropPostgresColumn(cat, table, c.Name); err != nil {
+			if err := dropPostgresColumn(cat, table, c.Name, c.Behavior == pg.DropBehavior_DROP_CASCADE); err != nil {
 				return fmt.Errorf("drop column %q.%q: %w", table.Name, c.Name, err)
 			}
 		case pg.AlterTableType_AT_SetNotNull:
@@ -583,9 +595,26 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 				}
 				break
 			}
+		case pg.AlterTableType_AT_SetExpression, pg.AlterTableType_AT_DropExpression:
+			for _, col := range table.Columns {
+				if col.Name != c.Name {
+					continue
+				}
+				if c.Subtype == pg.AlterTableType_AT_DropExpression {
+					col.Generated = nil
+				} else {
+					expression := deparseExpr(c.Def)
+					if col.Generated == nil || expression == "" {
+						return fmt.Errorf("cannot set generation expression for %q.%q", table.Name, col.Name)
+					}
+					col.Generated.Expression = expression
+				}
+				break
+			}
 		case pg.AlterTableType_AT_ColumnDefault:
 			for _, col := range table.Columns {
 				if col.Name == c.Name {
+					clearPostgresSerial(col)
 					if c.Def != nil {
 						col.Default = deparseExpr(c.Def)
 					} else {
