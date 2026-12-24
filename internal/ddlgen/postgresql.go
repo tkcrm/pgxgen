@@ -132,7 +132,10 @@ func (g *postgresGenerator) columnLine(col *catalog.Column, table *catalog.Table
 	}
 
 	// Inline PRIMARY KEY for single-column PKs
-	if col.IsPrimary && table.PrimaryKey != nil && len(table.PrimaryKey.Columns) == 1 {
+	if table.PrimaryKey != nil && len(table.PrimaryKey.Columns) == 1 && table.PrimaryKey.Columns[0] == col.Name {
+		if table.PrimaryKey.Name != "" {
+			parts = append(parts, "CONSTRAINT", pgQuoteIdent(table.PrimaryKey.Name))
+		}
 		parts = append(parts, "PRIMARY KEY")
 	}
 
@@ -181,7 +184,19 @@ func (g *postgresGenerator) writeIndexes(buf *strings.Builder, table *catalog.Ta
 		if idx.IfNotExists {
 			buf.WriteString("IF NOT EXISTS ")
 		}
-		fmt.Fprintf(buf, "%s ON %s (%s)", pgQuoteIdent(idx.Name), pgQuoteIdent(table.Name), joinQuoted(idx.Columns))
+		columns := make([]string, len(idx.Columns))
+		for i, col := range idx.Columns {
+			if idx.Expressions[i] {
+				columns[i] = "(" + col + ")"
+			} else {
+				columns[i] = pgQuoteIdent(col)
+			}
+		}
+		if idx.Name != "" {
+			buf.WriteString(pgQuoteIdent(idx.Name))
+			buf.WriteByte(' ')
+		}
+		fmt.Fprintf(buf, "ON %s (%s)", pgQuoteIdent(table.Name), strings.Join(columns, ", "))
 		if idx.Where != "" {
 			fmt.Fprintf(buf, " WHERE %s", idx.Where)
 		}

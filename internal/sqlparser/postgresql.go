@@ -11,6 +11,8 @@ import (
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 )
 
+const postgresDefaultSchema = "public"
+
 type postgresParser struct{}
 
 func newPostgresParser() *postgresParser {
@@ -19,9 +21,9 @@ func newPostgresParser() *postgresParser {
 
 func (p *postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 	cat := &catalog.Catalog{
-		DefaultSchema: "public",
+		DefaultSchema: postgresDefaultSchema,
 		Schemas: []*catalog.Schema{
-			{Name: "public"},
+			{Name: postgresDefaultSchema},
 		},
 	}
 
@@ -50,7 +52,9 @@ func (p *postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 			case *pg.Node_CreateSchemaStmt:
 				p.handleCreateSchema(cat, n.CreateSchemaStmt)
 			case *pg.Node_AlterTableStmt:
-				p.handleAlterTable(cat, n.AlterTableStmt)
+				if err := p.handleAlterTable(cat, n.AlterTableStmt); err != nil {
+					return nil, fmt.Errorf("alter table in %s: %w", file, err)
+				}
 			case *pg.Node_AlterEnumStmt:
 				p.handleAlterEnum(cat, n.AlterEnumStmt)
 			case *pg.Node_DropStmt:
@@ -62,7 +66,9 @@ func (p *postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 			case *pg.Node_ViewStmt:
 				p.handleCreateView(cat, n.ViewStmt)
 			case *pg.Node_RenameStmt:
-				p.handleRename(cat, n.RenameStmt)
+				if err := p.handleRename(cat, n.RenameStmt); err != nil {
+					return nil, fmt.Errorf("rename in %s: %w", file, err)
+				}
 			}
 		}
 	}
@@ -105,60 +111,56 @@ func (p *postgresParser) handleCreateTable(cat *catalog.Catalog, n *pg.CreateStm
 		Schema: schemaName,
 	}
 
-	// Collect inline foreign keys from column REFERENCES constraints.
-	// We need to process these after all columns are added.
-	type inlineFK struct {
-		colName    string
-		constraint *pg.Constraint
-	}
-	var inlineFKs []inlineFK
-
 	for _, elt := range n.TableElts {
 		switch item := elt.Node.(type) {
 		case *pg.Node_ColumnDef:
-			col := p.convertColumnDef(item.ColumnDef)
-			if col != nil {
-				table.Columns = append(table.Columns, col)
-			}
-			// Check for inline REFERENCES constraint
-			for _, c := range item.ColumnDef.Constraints {
-				if constraint, ok := c.Node.(*pg.Node_Constraint); ok {
-					if constraint.Constraint.Contype == pg.ConstrType_CONSTR_FOREIGN {
-						inlineFKs = append(inlineFKs, inlineFK{
-							colName:    item.ColumnDef.Colname,
-							constraint: constraint.Constraint,
-						})
-					}
-				}
-			}
+			p.addColumn(table, item.ColumnDef)
 		case *pg.Node_Constraint:
 			p.handleTableConstraint(table, item.Constraint)
 		}
 	}
 
-	// Process inline foreign keys
-	for _, ifk := range inlineFKs {
-		fk := p.convertForeignKey(ifk.constraint)
-		if fk != nil {
-			fk.Columns = []string{ifk.colName}
-			table.ForeignKeys = append(table.ForeignKeys, fk)
-		}
-	}
-
-	// Build PrimaryKey from inline column-level PRIMARY KEY if no table-level PK was set
-	if table.PrimaryKey == nil {
-		var pkCols []string
-		for _, col := range table.Columns {
-			if col.IsPrimary {
-				pkCols = append(pkCols, col.Name)
-			}
-		}
-		if len(pkCols) > 0 {
-			table.PrimaryKey = &catalog.PrimaryKey{Columns: pkCols}
-		}
-	}
-
+	syncPostgresPrimaryKey(table)
 	schema.Tables = append(schema.Tables, table)
+}
+
+// A table constraint may appear before its columns or replace an old key.
+func syncPostgresPrimaryKey(table *catalog.Table) {
+	for _, col := range table.Columns {
+		col.IsPrimary = table.PrimaryKey != nil && slices.Contains(table.PrimaryKey.Columns, col.Name)
+		if col.IsPrimary {
+			col.NotNull = true
+		}
+	}
+}
+
+// Inline constraints need the same structured references for both CREATE
+// TABLE and ALTER TABLE ADD COLUMN as their table-level equivalents.
+func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) {
+	col := p.convertColumnDef(def)
+	if col == nil {
+		return
+	}
+	table.Columns = append(table.Columns, col)
+	for _, node := range def.Constraints {
+		c := node.GetConstraint()
+		if c == nil {
+			continue
+		}
+		switch c.Contype {
+		case pg.ConstrType_CONSTR_FOREIGN:
+			if fk := p.convertForeignKey(c); fk != nil {
+				fk.Columns = []string{col.Name}
+				table.ForeignKeys = append(table.ForeignKeys, fk)
+			}
+		case pg.ConstrType_CONSTR_PRIMARY:
+			table.PrimaryKey = &catalog.PrimaryKey{Name: c.Conname, Columns: []string{col.Name}}
+		case pg.ConstrType_CONSTR_UNIQUE:
+			table.Uniques = append(table.Uniques, &catalog.UniqueConstraint{Name: c.Conname, Columns: []string{col.Name}})
+		case pg.ConstrType_CONSTR_CHECK:
+			p.handleTableConstraint(table, c)
+		}
+	}
 }
 
 // handleTableConstraint processes a table-level constraint node.
@@ -173,15 +175,6 @@ func (p *postgresParser) handleTableConstraint(table *catalog.Table, n *pg.Const
 			pk.Columns = append(pk.Columns, pgStringVal(key))
 		}
 		table.PrimaryKey = pk
-		// Mark columns as NOT NULL
-		for _, pkCol := range pk.Columns {
-			for _, col := range table.Columns {
-				if col.Name == pkCol {
-					col.NotNull = true
-					col.IsPrimary = true
-				}
-			}
-		}
 	case pg.ConstrType_CONSTR_UNIQUE:
 		uc := &catalog.UniqueConstraint{Name: n.Conname}
 		for _, key := range n.Keys {
@@ -251,9 +244,9 @@ func (p *postgresParser) convertForeignKey(n *pg.Constraint) *catalog.ForeignKey
 	fk := &catalog.ForeignKey{
 		Name:     n.Conname,
 		RefTable: n.Pktable.Relname,
-	}
-	if n.Pktable.Schemaname != "" {
-		fk.RefSchema = n.Pktable.Schemaname
+		// Unqualified references use the same default search path as other
+		// relations, independently of the schema declaring the foreign key.
+		RefSchema: cmp.Or(n.Pktable.Schemaname, postgresDefaultSchema),
 	}
 	for _, attr := range n.PkAttrs {
 		fk.RefColumns = append(fk.RefColumns, pgStringVal(attr))
@@ -424,9 +417,9 @@ func (p *postgresParser) handleComment(cat *catalog.Catalog, n *pg.CommentStmt) 
 	}
 }
 
-func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTableStmt) {
+func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTableStmt) error {
 	if n == nil || n.Relation == nil {
-		return
+		return nil
 	}
 
 	schemaName := cmp.Or(n.Relation.Schemaname, cat.DefaultSchema)
@@ -434,7 +427,7 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 
 	table := p.findTable(cat, schemaName, tableName)
 	if table == nil {
-		return
+		return nil
 	}
 
 	for _, cmd := range n.Cmds {
@@ -445,28 +438,12 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 		c := altCmd.AlterTableCmd
 		switch c.Subtype {
 		case pg.AlterTableType_AT_AddColumn:
-			if def, ok := c.Def.Node.(*pg.Node_ColumnDef); ok {
-				col := p.convertColumnDef(def.ColumnDef)
-				if col != nil {
-					exists := false
-					for _, existing := range table.Columns {
-						if existing.Name == col.Name {
-							exists = true
-							break
-						}
-					}
-					if !exists {
-						table.Columns = append(table.Columns, col)
-					}
-				}
+			if def := c.Def.GetColumnDef(); def != nil && !slices.ContainsFunc(table.Columns, func(col *catalog.Column) bool { return col.Name == def.Colname }) {
+				p.addColumn(table, def)
 			}
 		case pg.AlterTableType_AT_DropColumn:
-			name := c.Name
-			for i, col := range table.Columns {
-				if col.Name == name {
-					table.Columns = append(table.Columns[:i], table.Columns[i+1:]...)
-					break
-				}
+			if err := dropPostgresColumn(cat, table, c.Name); err != nil {
+				return fmt.Errorf("drop column %q.%q: %w", table.Name, c.Name, err)
 			}
 		case pg.AlterTableType_AT_SetNotNull:
 			for _, col := range table.Columns {
@@ -515,6 +492,8 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 			p.dropConstraint(table, c.Name)
 		}
 	}
+	syncPostgresPrimaryKey(table)
+	return nil
 }
 
 func (p *postgresParser) handleCreateIndex(cat *catalog.Catalog, n *pg.IndexStmt) {
@@ -541,7 +520,10 @@ func (p *postgresParser) handleCreateIndex(cat *catalog.Catalog, n *pg.IndexStmt
 			if elem.IndexElem.Name != "" {
 				idx.Columns = append(idx.Columns, elem.IndexElem.Name)
 			} else if elem.IndexElem.Expr != nil {
-				// Expression index — deparse the expression
+				if idx.Expressions == nil {
+					idx.Expressions = make(map[int]bool)
+				}
+				idx.Expressions[len(idx.Columns)] = true
 				idx.Columns = append(idx.Columns, deparseExpr(elem.IndexElem.Expr))
 			}
 		}
@@ -732,32 +714,6 @@ func (p *postgresParser) handleCreateView(cat *catalog.Catalog, n *pg.ViewStmt) 
 		Columns: columns,
 		Query:   query,
 	})
-}
-
-// handleRename processes ALTER TABLE ... RENAME TO / RENAME COLUMN, which
-// Postgres represents as a separate RenameStmt node, not an AlterTableCmd.
-func (p *postgresParser) handleRename(cat *catalog.Catalog, n *pg.RenameStmt) {
-	if n == nil || n.Relation == nil {
-		return
-	}
-
-	schemaName := cmp.Or(n.Relation.Schemaname, cat.DefaultSchema)
-	table := p.findTable(cat, schemaName, n.Relation.Relname)
-	if table == nil {
-		return
-	}
-
-	switch n.RenameType {
-	case pg.ObjectType_OBJECT_TABLE:
-		table.Name = n.Newname
-	case pg.ObjectType_OBJECT_COLUMN:
-		for _, col := range table.Columns {
-			if col.Name == n.Subname {
-				col.Name = n.Newname
-				break
-			}
-		}
-	}
 }
 
 // resolveViewColumns extracts column names and types from a CREATE VIEW statement.
