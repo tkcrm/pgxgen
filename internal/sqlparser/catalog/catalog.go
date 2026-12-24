@@ -43,18 +43,19 @@ type View struct {
 
 // Column represents a column in a database table.
 type Column struct {
-	Name       string
-	SQLCName   string // sqlc identifier when its normalization differs from Name
-	Type       string // raw SQL type name, e.g. "UUID", "VARCHAR(255)", "TIMESTAMP"
-	FullType   string // full SQL type with modifiers, e.g. "character varying(255)", "uuid"
-	NotNull    bool
-	IsArray    bool
-	ArrayDims  int
-	Comment    string
-	Length     *int
-	IsUnsigned bool
-	Default    string // raw SQL expression, e.g. "uuid_generate_v4()", "CURRENT_TIMESTAMP"
-	IsPrimary  bool
+	Name         string
+	OriginalName string // original spelling when the dialect normalizes the column name
+	SQLCName     string // sqlc identifier when its normalization differs from Name
+	Type         string // raw SQL type name, e.g. "UUID", "VARCHAR(255)", "TIMESTAMP"
+	FullType     string // full SQL type with modifiers, e.g. "character varying(255)", "uuid"
+	NotNull      bool
+	IsArray      bool
+	ArrayDims    int
+	Comment      string
+	Length       *int
+	IsUnsigned   bool
+	Default      string // raw SQL expression, e.g. "uuid_generate_v4()", "CURRENT_TIMESTAMP"
+	IsPrimary    bool
 
 	AutoIncrement bool // Explicit AUTOINCREMENT, separate from implicit rowid assignment.
 }
