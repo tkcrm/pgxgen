@@ -226,6 +226,15 @@ type model struct {
 	columns []*catalog.Column
 }
 
+func (m model) writeDoc(buf *bytes.Buffer) {
+	if m.comment == "" {
+		return
+	}
+	comment := strings.ReplaceAll(m.comment, "\r\n", "\n")
+	comment = strings.ReplaceAll(comment, "\r", "\n")
+	fmt.Fprintf(buf, "// %s %s\n", m.goName, strings.ReplaceAll(comment, "\n", "\n// "))
+}
+
 func (m model) render(
 	buf *bytes.Buffer,
 	imports *modelImports,
@@ -237,9 +246,7 @@ func (m model) render(
 	sqlcDefaults *config.SqlcDefaultsConfig,
 	renames naming.Renames,
 ) error {
-	if m.comment != "" {
-		fmt.Fprintf(buf, "// %s %s\n", m.goName, m.comment)
-	}
+	m.writeDoc(buf)
 	fmt.Fprintf(buf, "type %s struct {\n", m.goName)
 
 	fields := make(naming.Scope, len(m.columns))
