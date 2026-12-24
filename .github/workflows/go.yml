@@ -49,3 +49,51 @@ jobs:
         with:
           version: "~> v2"
           args: check
+
+  integration:
+    name: Generated CRUD on PostgreSQL, MySQL and SQLite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: pgxgen
+          POSTGRES_USER: pgxgen
+          POSTGRES_PASSWORD: integration
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U pgxgen -d pgxgen"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: pgxgen
+          MYSQL_USER: pgxgen
+          MYSQL_PASSWORD: integration
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysql -h 127.0.0.1 -upgxgen -pintegration pgxgen -e 'SELECT 1'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            dev/integration/go.sum
+      - name: Ensure PostgreSQL client is available
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+      - name: Run generated clients and PostgreSQL restore tests
+        env:
+          PGXGEN_TEST_POSTGRES_DSN: postgres://pgxgen:integration@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/pgxgen?sslmode=disable
+          PGXGEN_TEST_MYSQL_DSN: pgxgen:integration@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/pgxgen
+        run: make integration ENGINES="sqlite postgresql mysql"

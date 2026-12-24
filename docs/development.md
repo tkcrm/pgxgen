@@ -71,6 +71,59 @@ and reports editor diagnostics such as `writestring`. `make lint` runs both.
 [CI](../.github/workflows/go.yml) uses the latest golangci-lint release on
 pull requests to `master` and pushes to `master`.
 
+## Generated CRUD integration tests
+
+Run the SQLite example in memory from the repository root.
+
+```sh
+make integration
+```
+
+The same target runs on pull requests and pushes to `master` with PostgreSQL
+16 and MySQL 8.4 service containers. The job checks readiness and removes
+both containers when it finishes. Drivers are pinned in
+[dev/integration/go.mod](../dev/integration/go.mod). Normal `go test ./...`
+does not start these services.
+
+For a local server run, use only new, disposable databases. Never supply
+a development or production DSN. The following Bash example starts two
+temporary containers with random loopback ports. The credentials are for
+these containers only. Install Docker and the `psql` client first.
+
+```bash
+(
+  set -eu
+  pg=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_USER=pgxgen \
+    -e POSTGRES_PASSWORD=integration postgres:16)
+  trap 'docker stop "$pg" >/dev/null' EXIT
+  my=$(docker run -d --rm -p 127.0.0.1::3306 -e MYSQL_DATABASE=pgxgen \
+    -e MYSQL_USER=pgxgen -e MYSQL_PASSWORD=integration \
+    -e MYSQL_RANDOM_ROOT_PASSWORD=yes mysql:8.4)
+  trap 'docker stop "$pg" "$my" >/dev/null' EXIT
+  for attempt in {1..60}; do
+    if docker exec "$pg" pg_isready -h 127.0.0.1 -U pgxgen -d pgxgen &&
+       docker exec "$my" mysql -h 127.0.0.1 -upgxgen -pintegration pgxgen -e 'SELECT 1'; then
+      break
+    fi
+    if [ "$attempt" = 60 ]; then exit 1; fi
+    sleep 2
+  done
+  pg_addr=$(docker port "$pg" 5432/tcp)
+  my_addr=$(docker port "$my" 3306/tcp)
+  export PGXGEN_TEST_POSTGRES_DSN="postgres://pgxgen:integration@${pg_addr:?}/pgxgen?sslmode=disable"
+  export PGXGEN_TEST_MYSQL_DSN="pgxgen:integration@tcp(${my_addr:?})/pgxgen"
+  make integration ENGINES="sqlite postgresql mysql"
+)
+```
+
+Select one engine with `ENGINES=postgresql` or `ENGINES=mysql` and its test
+DSN. The PostgreSQL run also checks generated query parameters and restores
+consolidated DDL in rolled-back transactions. The CRUD tests use one
+connection and a temporary table. They execute the seven published methods,
+add a nullable soft-delete timestamp, and query the same rows with the
+regenerated client. Both versions must regenerate without a diff. The script
+removes its temporary module on exit.
+
 ## Releases and migrations
 
 Merging a PR runs checks. Publishing a release is a separate action.

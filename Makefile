@@ -43,3 +43,8 @@ docs: tools
 docs-check:
 	go run ./internal/docgen -check
 	$(GO_TOOL) jv schemas/pgxgen-schema.json docs/examples/*.yaml
+
+.PHONY: integration
+ENGINES ?= sqlite
+integration:
+	bash dev/integration/run.sh $(ENGINES)
