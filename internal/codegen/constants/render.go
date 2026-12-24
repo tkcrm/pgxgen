@@ -31,7 +31,7 @@ func (c ColumnNames) Strings() []string {
 `
 
 func render(pkg string, tables []table) ([]byte, error) {
-	if !token.IsIdentifier(pkg) || pkg == "_" {
+	if !token.IsIdentifier(pkg) || pkg == "_" || pkg == "documentation" {
 		return nil, fmt.Errorf("invalid package name %q", pkg)
 	}
 
