@@ -85,7 +85,10 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 		}
 		defer func() { result = errors.Join(result, stage.cleanup()) }()
 	}
-	if err := resolveQueries(pgxgenDir, cfg.SQL, queries, stage); err != nil {
+	if err := resolveQueries(ctx, pgxgenDir, cfg.SQL, queries, stage); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	active := cfg
@@ -115,6 +118,9 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 		g.logger.Infof("sqlc config saved to %s", snapshot)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := g.invoke(ctx, path.Path); err != nil {
 		return err
 	}

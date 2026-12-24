@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"go/token"
@@ -36,7 +37,12 @@ type schemaInput struct {
 
 // Validate checks every configured stage without writing files.
 func (o *Orchestrator) Validate() error {
-	plan, err := o.prepare(GenerateOpts{})
+	return o.ValidateContext(context.Background())
+}
+
+// ValidateContext lets watch stop during initial validation.
+func (o *Orchestrator) ValidateContext(ctx context.Context) error {
+	plan, err := o.prepare(ctx, GenerateOpts{})
 	if err != nil {
 		return err
 	}
@@ -48,7 +54,10 @@ func (o *Orchestrator) Validate() error {
 
 // prepare uses the merged config and parses each catalog once, before any
 // generator can write an earlier schema's output.
-func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
+func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generationPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := o.cfg.ValidateWriteFilters(); err != nil {
 		return nil, err
 	}
@@ -70,6 +79,9 @@ func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
 	planned := make(map[string]bool)
 	inputs := make([]*schemaInput, 0, len(o.cfg.Schemas))
 	for i := range o.cfg.Schemas {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		s := &o.cfg.Schemas[i]
 		selected := *s
 		if !o.shouldRun("models", opts) && (s.Sqlc == nil || !o.shouldRun("sqlc", opts)) {
@@ -100,7 +112,10 @@ func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
 		if opts.Debug {
 			o.logger.Infof("[debug] parse schema %q: %s", s.Name, time.Since(start))
 		}
-		if err := o.validateSchema(input, check, opts); err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := o.validateSchema(ctx, input, check, opts); err != nil {
 			return nil, fmt.Errorf("schema %q: %w", s.Name, err)
 		}
 		origin := fmt.Sprintf("schema %q (schemas[%d])", s.Name, i)
@@ -134,6 +149,9 @@ func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
 			if cleanup == nil {
 				checked := make(map[string]bool)
 				for _, key := range slices.Sorted(maps.Keys(s.Tables)) {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
 					source := s.ResolveQueriesDir(key)
 					if checked[source] {
 						continue
@@ -143,6 +161,9 @@ func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
 						return nil, fmt.Errorf("schema %q: table %q: queries_dir: %w", s.Name, key, err)
 					}
 				}
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			input.sqlc, err = sqlcgen.Prepare(o.configDir, s, opts.DryRun)
 			if err != nil {
@@ -154,6 +175,9 @@ func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
 		}
 		inputs = append(inputs, input)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	files, err := constGen.FilesForPackages(outputs.packages)
 	if err != nil {
 		return nil, err
@@ -163,18 +187,24 @@ func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
 			return nil, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := outputs.checkSQLCQueries(); err != nil {
 		return nil, err
 	}
 	if cleanup != nil {
-		if err := cleanup.plan(inputs, outputs); err != nil {
+		if err := cleanup.plan(ctx, inputs, outputs); err != nil {
 			return nil, fmt.Errorf("auto_clean: %w", err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return &generationPlan{inputs: inputs, constants: files, cleanup: cleanup}, nil
 }
 
-func (o *Orchestrator) validateSchema(in *schemaInput, check *validator.Validate, opts GenerateOpts) error {
+func (o *Orchestrator) validateSchema(ctx context.Context, in *schemaInput, check *validator.Validate, opts GenerateOpts) error {
 	s := in.schema
 	eng, err := engine.New(s.Engine)
 	if err != nil {
@@ -183,6 +213,9 @@ func (o *Orchestrator) validateSchema(in *schemaInput, check *validator.Validate
 	gen := crud.New(eng, s.Renames(), o.crudTemplateDir())
 	in.crudPaths = make(map[string]string)
 	for _, key := range slices.Sorted(maps.Keys(s.Tables)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		columns := crud.GetTableColumns(in.catalog, key)
 		if columns == nil {
 			return fmt.Errorf("table %q not found in SQL schema", key)
@@ -193,6 +226,9 @@ func (o *Orchestrator) validateSchema(in *schemaInput, check *validator.Validate
 	}
 	if o.shouldRun("crud", opts) {
 		for i, q := range s.CustomQueries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := check.Struct(q); err != nil {
 				return fmt.Errorf("custom_queries[%d]: %w", i, err)
 			}

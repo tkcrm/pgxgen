@@ -18,8 +18,8 @@ const debounceDelay = 500 * time.Millisecond
 
 type registrations struct {
 	*fsnotify.Watcher
-	inputs     watchInputs
-	checkLinks <-chan time.Time
+	inputs watchInputs
+	links  *time.Ticker
 }
 
 // Build a complete replacement before closing any existing registration.
@@ -41,21 +41,43 @@ func (r *registrations) replace(inputs watchInputs) error {
 	r.Watcher, r.inputs = w, inputs
 	// Some backends watch the target inode and never report replacement
 	// of the link itself. Poll only while explicit links are configured.
-	r.checkLinks = nil
 	if inputs.hasLinks() {
-		r.checkLinks = time.Tick(debounceDelay)
+		r.links = time.NewTicker(debounceDelay)
 	}
 	return nil
 }
 
+func (r *registrations) Close() error {
+	if r.links != nil {
+		r.links.Stop()
+		r.links = nil
+	}
+	return r.Watcher.Close()
+}
+
+func (r *registrations) checkLinks() <-chan time.Time {
+	if r.links == nil {
+		return nil
+	}
+	return r.links.C
+}
+
 // Watch watches schema files and directories and regenerates on changes.
 func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPath string) error {
-	inputs, err := resolveInputs(configPath, cfg.Schemas)
+	if ctx.Err() != nil {
+		return nil
+	}
+	loadInputs := func() (watchInputs, error) { return resolveInputs(configPath, cfg.Schemas) }
+	inputs, err := loadInputs()
 	if err != nil {
 		return err
 	}
 	orch := codegen.NewOrchestrator(l, cfg, configPath)
-	if err := orch.Validate(); err != nil {
+	err = orch.ValidateContext(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 
@@ -69,42 +91,116 @@ func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPat
 	}
 	l.Info("watching for changes... (Ctrl+C to stop)")
 
-	var debounceTimer *time.Timer
+	w.run(ctx, l, loadInputs, func(ctx context.Context) error {
+		_, err := orch.Generate(ctx, codegen.GenerateOpts{})
+		return err
+	})
+	l.Info("watcher stopped")
+	return nil
+}
+
+// A pending sender can lose the select to generation completion or the
+// debounce timer. Check the current buffer and one sender before starting.
+// Bound the scan so a stream of ignored events cannot delay generation.
+func (w *registrations) waitingChange() (name string, open bool) {
+	for range len(w.Events) + 1 {
+		select {
+		case event, ok := <-w.Events:
+			if !ok {
+				return "", false
+			}
+			if w.inputs.relevant(event) {
+				return event.Name, true
+			}
+		default:
+			return "", true
+		}
+	}
+	return "", true
+}
+
+// The event loop owns the timer and pending filename. Keep draining events
+// during a run. Start the latest pending change once the quiet period has
+// elapsed and the previous generation (including cleanup) has finished.
+func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs func() (watchInputs, error), generate func(context.Context) error) {
+	ctx, cancel := context.WithCancel(ctx)
+	var timer *time.Timer
+	var debounce <-chan time.Time
+	var active <-chan struct{}
+	var pending string
 	defer func() {
-		if debounceTimer != nil {
-			debounceTimer.Stop()
+		cancel()
+		if timer != nil {
+			timer.Stop()
+		}
+		if active != nil {
+			<-active
 		}
 	}()
 
-	for {
-		var name string
-		select {
-		case <-ctx.Done():
-			l.Info("watcher stopped")
-			return nil
-		case event, ok := <-w.Events:
-			if !ok {
-				return nil
+	start := func(name string) <-chan struct{} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if ctx.Err() != nil {
+				return
 			}
-			if !w.inputs.relevant(event) {
-				continue
+			l.Infof("change detected: %s, regenerating...", filepath.Base(name))
+			if err := generate(ctx); err != nil {
+				l.Infof("generate error: %s", err)
+				return
 			}
-			name = event.Name
-		case <-w.checkLinks:
-			name = w.inputs.changedLink()
-			if name == "" {
-				continue
-			}
-		case err, ok := <-w.Errors:
-			if !ok {
-				return nil
-			}
-			l.Infof("watcher error: %s", err)
-			continue
-		}
+			l.Info("regeneration complete")
+		}()
+		return done
+	}
 
+	for ctx.Err() == nil {
+		var name string
+		if pending != "" && debounce == nil && active == nil {
+			var open bool
+			name, open = w.waitingChange()
+			if !open {
+				return
+			}
+			if name == "" {
+				active = start(pending)
+				pending = ""
+				continue
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return
+			case <-active:
+				active = nil
+				continue
+			case <-debounce:
+				debounce = nil
+				continue
+			case event, ok := <-w.Events:
+				if !ok {
+					return
+				}
+				if !w.inputs.relevant(event) {
+					continue
+				}
+				name = event.Name
+			case <-w.checkLinks():
+				name = w.inputs.changedLink()
+				if name == "" {
+					continue
+				}
+			case err, ok := <-w.Errors:
+				if !ok {
+					return
+				}
+				l.Infof("watcher error: %s", err)
+				continue
+			}
+		}
 		if w.inputs.replaced(name) {
-			next, err := resolveInputs(configPath, cfg.Schemas)
+			next, err := loadInputs()
 			if err == nil {
 				err = w.replace(next)
 			}
@@ -113,20 +209,12 @@ func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPat
 				continue
 			}
 		}
-		if debounceTimer != nil {
-			debounceTimer.Stop()
+		pending = name
+		if timer == nil {
+			timer = time.NewTimer(debounceDelay)
+		} else {
+			timer.Reset(debounceDelay)
 		}
-		debounceTimer = time.AfterFunc(debounceDelay, func() {
-			if ctx.Err() != nil {
-				return
-			}
-			l.Infof("change detected: %s, regenerating...", filepath.Base(name))
-			_, err := orch.Generate(ctx, codegen.GenerateOpts{})
-			if err != nil {
-				l.Infof("generate error: %s", err)
-				return
-			}
-			l.Info("regeneration complete")
-		})
+		debounce = timer.C
 	}
 }

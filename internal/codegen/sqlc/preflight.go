@@ -2,6 +2,7 @@ package sqlc
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -118,7 +119,7 @@ func CheckBatchDriver(schema *config.SchemaConfig) error {
 // SelectQueries freezes the input list before sqlc starts. A source may
 // become empty only if it previously selected managed SQL. Remember removed
 // paths separately so a handwritten replacement always remains visible.
-func (p *PreparedConfig) SelectQueries(configDir string, planned, removed QueryOverlay, stale map[string]bool, checkAlias func(string, os.FileInfo, string) error) error {
+func (p *PreparedConfig) SelectQueries(ctx context.Context, configDir string, planned, removed QueryOverlay, stale map[string]bool, checkAlias func(string, os.FileInfo, string) error) error {
 	dir, err := filepath.Abs(filepath.Join(configDir, ".pgxgen"))
 	if err != nil {
 		return err
@@ -126,6 +127,9 @@ func (p *PreparedConfig) SelectQueries(configDir string, planned, removed QueryO
 	entries := p.cfg.SQL[:0]
 	for _, entry := range p.cfg.SQL {
 		for _, source := range entry.Queries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			files, err := planned.files(dir, queryPaths{source})
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
@@ -140,6 +144,9 @@ func (p *PreparedConfig) SelectQueries(configDir string, planned, removed QueryO
 				}
 			}
 			for _, file := range files {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				dest, err := outputpath.Resolve("", file)
 				if err != nil {
 					return err
