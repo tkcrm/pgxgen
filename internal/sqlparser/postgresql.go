@@ -15,8 +15,10 @@ import (
 const postgresDefaultSchema = "public"
 
 type postgresParser struct {
-	implicitEnums map[*pg.TypeName]string
-	builtins      map[string]bool
+	implicitKeyTables map[*catalog.PrimaryKey]string
+	parents           map[*catalog.Table][]*catalog.Table
+	implicitEnums     map[*pg.TypeName]string
+	builtins          map[string]bool
 }
 
 func newPostgresParser() *postgresParser {
@@ -89,6 +91,8 @@ func (p postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 				if err := p.handleCreateTable(cat, n.CreateStmt); err != nil {
 					return nil, fmt.Errorf("create table in %s: %w", file, err)
 				}
+			case *pg.Node_CreateForeignTableStmt:
+				p.createInheritance(cat, nil, n.CreateForeignTableStmt.BaseStmt)
 			case *pg.Node_CreateEnumStmt:
 				p.handleCreateEnum(cat, n.CreateEnumStmt)
 			case *pg.Node_CommentStmt:
@@ -98,6 +102,13 @@ func (p postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 			case *pg.Node_AlterTableStmt:
 				if err := p.handleAlterTable(cat, n.AlterTableStmt); err != nil {
 					return nil, fmt.Errorf("alter table in %s: %w", file, err)
+				}
+			case *pg.Node_AlterObjectSchemaStmt:
+				move := n.AlterObjectSchemaStmt
+				if move.ObjectType == pg.ObjectType_OBJECT_TABLE {
+					if table := p.relationTable(cat, move.Relation); table != nil {
+						p.invalidateTableKey(table, "SET SCHEMA")
+					}
 				}
 			case *pg.Node_AlterEnumStmt:
 				p.handleAlterEnum(cat, n.AlterEnumStmt)
@@ -119,6 +130,7 @@ func (p postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 		}
 	}
 
+	p.checkInheritedKeys(cat)
 	if err := finishPostgresViews(cat, viewQueries); err != nil {
 		return nil, err
 	}
@@ -128,6 +140,13 @@ func (p postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 func (p *postgresParser) handleCreateSchema(cat *catalog.Catalog, n *pg.CreateSchemaStmt) {
 	if n == nil {
 		return
+	}
+	// Nested CREATE statements are not replayed into the catalog, but
+	// their tables can inherit from parents in other schemas.
+	for _, elem := range n.SchemaElts {
+		if child := elem.GetCreateStmt(); child != nil {
+			p.createInheritance(cat, nil, child)
+		}
 	}
 	name := n.Schemaname
 	for _, s := range cat.Schemas {
@@ -151,6 +170,11 @@ func (p *postgresParser) handleCreateTable(cat *catalog.Catalog, n *pg.CreateStm
 	// Check if table already exists (IF NOT EXISTS)
 	for _, t := range schema.Tables {
 		if t.Name == tableName {
+			// Reusing a name after a schema change can create a new
+			// child even though the catalog still has the old entry.
+			if t.KeyScopeError != "" || !n.IfNotExists {
+				p.createInheritance(cat, nil, n)
+			}
 			return nil
 		}
 	}
@@ -171,6 +195,7 @@ func (p *postgresParser) handleCreateTable(cat *catalog.Catalog, n *pg.CreateStm
 		}
 	}
 
+	p.createInheritance(cat, table, n)
 	syncPostgresPrimaryKey(table)
 	schema.Tables = append(schema.Tables, table)
 	return nil
@@ -219,7 +244,7 @@ func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) erro
 				table.ForeignKeys = append(table.ForeignKeys, fk)
 			}
 		case pg.ConstrType_CONSTR_PRIMARY:
-			table.PrimaryKey = &catalog.PrimaryKey{Name: c.Conname, Columns: []string{col.Name}}
+			p.declarePrimaryKey(table, &catalog.PrimaryKey{Name: c.Conname, Columns: []string{col.Name}}, "")
 		case pg.ConstrType_CONSTR_UNIQUE:
 			table.Uniques = append(table.Uniques, &catalog.UniqueConstraint{Name: c.Conname, Columns: []string{col.Name}})
 		case pg.ConstrType_CONSTR_CHECK:
@@ -240,7 +265,7 @@ func (p *postgresParser) handleTableConstraint(table *catalog.Table, n *pg.Const
 		for _, key := range n.Keys {
 			pk.Columns = append(pk.Columns, pgStringVal(key))
 		}
-		table.PrimaryKey = pk
+		p.declarePrimaryKey(table, pk, n.Indexname)
 	case pg.ConstrType_CONSTR_UNIQUE:
 		uc := &catalog.UniqueConstraint{Name: n.Conname}
 		for _, key := range n.Keys {
@@ -494,16 +519,18 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 	tableName := n.Relation.Relname
 
 	table := p.findTable(cat, schemaName, tableName)
-	if table == nil {
-		return nil
-	}
-
 	for _, cmd := range n.Cmds {
 		altCmd, ok := cmd.Node.(*pg.Node_AlterTableCmd)
 		if !ok {
 			continue
 		}
 		c := altCmd.AlterTableCmd
+		if c.Subtype == pg.AlterTableType_AT_AddInherit || c.Subtype == pg.AlterTableType_AT_DropInherit {
+			p.inherit(cat, table, c.Def.GetRangeVar(), c.Subtype == pg.AlterTableType_AT_AddInherit)
+		}
+		if table == nil {
+			continue
+		}
 		switch c.Subtype {
 		case pg.AlterTableType_AT_AddColumn:
 			if def := c.Def.GetColumnDef(); def != nil && !slices.ContainsFunc(table.Columns, func(col *catalog.Column) bool { return col.Name == def.Colname }) {
@@ -575,7 +602,9 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 			p.dropConstraint(table, c.Name)
 		}
 	}
-	syncPostgresPrimaryKey(table)
+	if table != nil {
+		syncPostgresPrimaryKey(table)
+	}
 	return nil
 }
 
@@ -640,6 +669,10 @@ func (p *postgresParser) handleDrop(cat *catalog.Catalog, n *pg.DropStmt) {
 	}
 
 	switch n.RemoveType {
+	case pg.ObjectType_OBJECT_SCHEMA:
+		for _, obj := range n.Objects {
+			p.invalidateSchemaKeys(cat, pgStringVal(obj), "DROP SCHEMA")
+		}
 	case pg.ObjectType_OBJECT_TABLE:
 		for _, obj := range n.Objects {
 			if list, ok := obj.Node.(*pg.Node_List); ok {
@@ -718,7 +751,7 @@ func (p *postgresParser) dropConstraint(table *catalog.Table, name string) {
 	if name == "" {
 		return
 	}
-	if table.PrimaryKey != nil && table.PrimaryKey.Name == name {
+	if p.primaryKeyMatches(table.PrimaryKey, name) {
 		table.PrimaryKey = nil
 		return
 	}

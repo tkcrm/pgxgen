@@ -19,15 +19,16 @@ type Schema struct {
 
 // Table represents a database table.
 type Table struct {
-	Name        string
-	Schema      string
-	Columns     []*Column
-	Comment     string
-	PrimaryKey  *PrimaryKey
-	Indexes     []*Index
-	ForeignKeys []*ForeignKey
-	Uniques     []*UniqueConstraint
-	Checks      []*CheckConstraint
+	Name          string
+	Schema        string
+	Columns       []*Column
+	Comment       string
+	PrimaryKey    *PrimaryKey
+	KeyScopeError string // The table itself cannot guarantee a unique row for key-based queries.
+	Indexes       []*Index
+	ForeignKeys   []*ForeignKey
+	Uniques       []*UniqueConstraint
+	Checks        []*CheckConstraint
 }
 
 // View represents a database view.
@@ -81,8 +82,9 @@ type Identity struct {
 
 // PrimaryKey represents a PRIMARY KEY constraint.
 type PrimaryKey struct {
-	Name    string
-	Columns []string
+	Name       string
+	Columns    []string
+	Unresolved string // Reason why this declaration cannot be used for inference.
 }
 
 // Index represents a database index.

@@ -84,8 +84,9 @@ Go names and the values of Go constants unchanged.
 ## Writes
 
 **Every update and delete, including soft delete, needs a filter by default.**
-Set `primary_column` or `primary_columns` on the table, or add `where` or
-`where_additional` to the method. The single `primary_column` adds an equality
+Set `primary_column` or `primary_columns` on the table, enable
+`infer_primary_key` for a declared key, or add `where` or `where_additional`
+to the method. The single `primary_column` adds an equality
 parameter to `get`, `update` and `delete`. It remains in the update list unless
 you skip it.
 
@@ -158,8 +159,8 @@ equality on a key adds no extra argument. Explicit values and other
 operators add conditions without replacing the key comparison.
 
 List each key column once and include at least one. Choose columns that
-uniquely identify a row. pgxgen checks that the columns exist but does
-not infer the key or verify uniqueness in the database. Use only one of
+uniquely identify a row. pgxgen checks that explicitly listed columns exist.
+You are responsible for their uniqueness in the database. Use only one of
 `primary_column` and `primary_columns`. With the list, inserts can include
 the keys and updates automatically omit them. A key cannot be the soft-delete
 column or have an update `column_values` expression. If the table has only
@@ -170,6 +171,73 @@ entry. For example, `label: "coalesce(label, 'untitled')"` is valid.
 pgxgen rejects `label: "'new', role_id=42"` and statement separators in
 these expressions. Raw SQL remains trusted input. Use parameters for data
 from callers.
+
+### Use the declared primary key
+
+Key inference is off by default. To enable it for one table, set
+`infer_primary_key: true` directly under the table name. To enable it for
+a schema, use `defaults.crud.infer_primary_key`. This example uses the
+declared key on `user_roles`, looks up users by email and deletes staging
+rows using just a batch filter.
+
+```yaml
+defaults:
+  queries_dir_prefix: queries
+  crud:
+    infer_primary_key: true
+tables:
+  user_roles:
+    crud: {methods: {get: {}, delete: {}}}
+  users:
+    primary_columns: [email]
+    crud: {methods: {get: {}}}
+  staging:
+    infer_primary_key: false
+    crud:
+      methods:
+        delete: {where: {batch_id: {}}}
+```
+
+An explicit `primary_column` or `primary_columns` always wins. Otherwise
+the table setting overrides the schema default. Inference uses the current
+`PRIMARY KEY` in declaration order after migrations, including column
+renames. It follows the `primary_columns` rules even for a single key.
+The built-in `get`, `update` and `delete` methods match every component.
+Updates omit those keys from assignments. Soft deletes use the same key.
+Inserts and collection queries keep their existing behavior.
+
+Additional filters and `allow_all_rows` leave inference enabled. To use
+filters alone, disable inference on that table and omit explicit keys.
+The normal write check still applies. If a requested key is absent or
+ambiguous, generation stops before writing files. A column named `id` or
+a `UNIQUE` constraint alone does not declare a primary key.
+
+Use a schema-qualified table name when several schemas contain the same
+table. Inference also stops on conflicting primary key declarations,
+unresolved PostgreSQL index references and SQLite keys with an explicit
+`COLLATE` on a key component. Such a collation can allow rows that a plain
+column equality treats as identical. Confirm that the filter selects the
+intended rows before configuring an explicit alternative.
+
+PostgreSQL queries on an inheritance parent also read or modify child rows.
+The parent key cannot guarantee uniqueness across those rows. Inference
+therefore stops for a parent with active `INHERITS` or `ALTER TABLE ... INHERIT`
+relationships. Declarative partitions follow the partitioned table's key.
+The catalog also cannot reliably replay `SET SCHEMA`, `DROP SCHEMA` or
+`ALTER SCHEMA ... RENAME` for existing tables. It rejects inference on
+affected entries even if a later table reuses the name. If a child table
+cannot be tracked reliably, its parent remains ineligible for inference
+even after an apparent detachment.
+
+The MySQL parser represents `DROP CHECK` and `DROP CONSTRAINT` identically.
+Both clear the inferred key when the constraint name is `PRIMARY`. A later
+`ADD PRIMARY KEY` supplies a new key. Verify the current database schema
+before using an explicit key or filters in these cases.
+
+Run `pgxgen validate` or `pgxgen generate --dry-run` after a key change.
+For the join table above, the diagnostic includes
+`inferred primary_columns ["user_id" "role_id"]`. Check method signatures
+and call sites after regenerating.
 
 ### Built-in CRUD support
 

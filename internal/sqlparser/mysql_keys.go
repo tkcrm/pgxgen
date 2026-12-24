@@ -25,7 +25,7 @@ func mysqlColumnKeys(table *catalog.Table, def *pcast.ColumnDef) {
 	for _, opt := range def.Options {
 		switch opt.Tp {
 		case pcast.ColumnOptionPrimaryKey:
-			table.PrimaryKey = &catalog.PrimaryKey{Columns: []string{name}}
+			table.DeclarePrimaryKey(&catalog.PrimaryKey{Columns: []string{name}})
 		case pcast.ColumnOptionUniqKey:
 			table.Uniques = append(table.Uniques, &catalog.UniqueConstraint{Name: mysqlKeyName(table, "", def.Name.Name.O), Columns: []string{name}})
 		}
@@ -72,7 +72,11 @@ func mysqlConstraintName(table *catalog.Table, key *pcast.Constraint) string {
 func mysqlAddConstraint(table *catalog.Table, key *pcast.Constraint) {
 	switch key.Tp {
 	case pcast.ConstraintPrimaryKey:
-		table.PrimaryKey = &catalog.PrimaryKey{Name: key.Name, Columns: mysqlKeyColumns(key.Keys)}
+		pk := &catalog.PrimaryKey{Name: key.Name, Columns: mysqlKeyColumns(key.Keys)}
+		if len(pk.Columns) != len(key.Keys) {
+			pk.Unresolved = "PRIMARY KEY contains a non-column part"
+		}
+		table.DeclarePrimaryKey(pk)
 	case pcast.ConstraintUniq, pcast.ConstraintUniqIndex, pcast.ConstraintUniqKey:
 		name := mysqlConstraintName(table, key)
 		if !key.IfNotExists || !mysqlKeyExists(table, name) {

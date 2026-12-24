@@ -12,6 +12,7 @@ type TableSettings struct {
 	Key, QueriesDir, OutputDir    string
 	QueryParameterLimit           *int
 	Constants, IncludeColumnNames bool
+	InferPrimaryKey               bool
 }
 
 // ResolvedTables preserves the configured key for schema-qualified lookups.
@@ -25,7 +26,8 @@ func (s *SchemaConfig) ResolvedTables() []TableSettings {
 	for _, key := range slices.Sorted(maps.Keys(s.Tables)) {
 		cfg := s.Tables[key]
 		t := TableSettings{
-			Key: key, QueriesDir: s.ResolveQueriesDir(key),
+			InferPrimaryKey: cfg.needsPrimaryKey(s.Defaults),
+			Key:             key, QueriesDir: s.ResolveQueriesDir(key),
 			OutputDir:           cmp.Or(cfg.OutputDir, s.ResolveOutputDir(ParseTableKey(key).GoName())),
 			QueryParameterLimit: limit, Constants: columns || cfg.Constants != nil, IncludeColumnNames: columns,
 		}
