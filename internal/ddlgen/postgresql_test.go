@@ -110,7 +110,11 @@ func TestPostgresGenerateWithForeignKeys(t *testing.T) {
 							{Name: "author_id", Type: "uuid", FullType: "uuid", NotNull: true},
 						},
 						ForeignKeys: []*catalog.ForeignKey{
-							{Columns: []string{"author_id"}, RefTable: "authors", RefColumns: []string{"id"}},
+							{
+								Name: "books_author_fk", Columns: []string{"author_id"},
+								RefTable: "authors", RefColumns: []string{"id"},
+								OnDelete: "RESTRICT", OnUpdate: "CASCADE",
+							},
 						},
 					},
 				},
@@ -131,8 +135,9 @@ func TestPostgresGenerateWithForeignKeys(t *testing.T) {
 		t.Error("authors should appear before books (FK dependency ordering)")
 	}
 
-	if !strings.Contains(ddl, `REFERENCES "authors"`) {
-		t.Error("missing FK REFERENCES")
+	const want = `CONSTRAINT "books_author_fk" FOREIGN KEY ("author_id") REFERENCES "authors" ("id") ON DELETE RESTRICT ON UPDATE CASCADE`
+	if !strings.Contains(ddl, want) {
+		t.Errorf("missing %q in DDL:\n%s", want, ddl)
 	}
 }
 

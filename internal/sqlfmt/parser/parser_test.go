@@ -52,35 +52,35 @@ func TestParse(t *testing.T) {
 				&formatters.Select{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.SELECT, Value: "SELECT"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "name"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.COMMA, Value: ","}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "age"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.COMMA, Value: ","}},
+						formatters.Token{Options: options, Type: lexer.SELECT, Value: "SELECT"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "name"},
+						formatters.Token{Options: options, Type: lexer.COMMA, Value: ","},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "age"},
+						formatters.Token{Options: options, Type: lexer.COMMA, Value: ","},
 						&formatters.Function{
 							Options: options,
 							Elements: []formatters.Formatter{
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.FUNCTION, Value: "SUM"}},
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.STARTPARENTHESIS, Value: "("}},
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}},
+								formatters.Token{Options: options, Type: lexer.FUNCTION, Value: "SUM"},
+								formatters.Token{Options: options, Type: lexer.STARTPARENTHESIS, Value: "("},
+								formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
+								formatters.Token{Options: options, Type: lexer.ENDPARENTHESIS, Value: ")"},
 							},
 						},
 						&formatters.Parenthesis{
 							Options: options,
 							Elements: []formatters.Formatter{
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.STARTPARENTHESIS, Value: "("}},
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}},
+								formatters.Token{Options: options, Type: lexer.STARTPARENTHESIS, Value: "("},
+								formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
+								formatters.Token{Options: options, Type: lexer.ENDPARENTHESIS, Value: ")"},
 							},
 						},
 						&formatters.Type{
 							Options: options,
 							Elements: []formatters.Formatter{
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.TYPE, Value: "TEXT"}},
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.STARTPARENTHESIS, Value: "("}},
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}},
+								formatters.Token{Options: options, Type: lexer.TYPE, Value: "TEXT"},
+								formatters.Token{Options: options, Type: lexer.STARTPARENTHESIS, Value: "("},
+								formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
+								formatters.Token{Options: options, Type: lexer.ENDPARENTHESIS, Value: ")"},
 							},
 						},
 					},
@@ -88,17 +88,17 @@ func TestParse(t *testing.T) {
 				&formatters.From{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.FROM, Value: "FROM"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "user"}},
+						formatters.Token{Options: options, Type: lexer.FROM, Value: "FROM"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "user"},
 					},
 				},
 				&formatters.Where{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.WHERE, Value: "WHERE"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "name"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "="}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.STRING, Value: "'xxx'"}},
+						formatters.Token{Options: options, Type: lexer.WHERE, Value: "WHERE"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "name"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "="},
+						formatters.Token{Options: options, Type: lexer.STRING, Value: "'xxx'"},
 					},
 				},
 			},
@@ -145,56 +145,56 @@ func TestParse(t *testing.T) {
 				&formatters.Select{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.SELECT, Value: "SELECT"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+						formatters.Token{Options: options, Type: lexer.SELECT, Value: "SELECT"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 					},
 				},
 				&formatters.From{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.FROM, Value: "FROM"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+						formatters.Token{Options: options, Type: lexer.FROM, Value: "FROM"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 					},
 				},
 				&formatters.Where{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.WHERE, Value: "WHERE"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IN, Value: "IN"}},
+						formatters.Token{Options: options, Type: lexer.WHERE, Value: "WHERE"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
+						formatters.Token{Options: options, Type: lexer.IN, Value: "IN"},
 						&formatters.Subquery{
 							Options: options,
 							Elements: []formatters.Formatter{
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.STARTPARENTHESIS, Value: "("}},
+								formatters.Token{Options: options, Type: lexer.STARTPARENTHESIS, Value: "("},
 								&formatters.Select{
 									Options: options,
 									Elements: []formatters.Formatter{
-										formatters.Token{Options: options, Token: lexer.Token{Type: lexer.SELECT, Value: "SELECT"}},
-										formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+										formatters.Token{Options: options, Type: lexer.SELECT, Value: "SELECT"},
+										formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 									},
 									IndentLevel: 0,
 								},
 								&formatters.From{
 									Options: options,
 									Elements: []formatters.Formatter{
-										formatters.Token{Options: options, Token: lexer.Token{Type: lexer.FROM, Value: "FROM"}},
-										formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+										formatters.Token{Options: options, Type: lexer.FROM, Value: "FROM"},
+										formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 									},
 									IndentLevel: 0,
 								},
 								&formatters.Join{
 									Options: options,
 									Elements: []formatters.Formatter{
-										formatters.Token{Options: options, Token: lexer.Token{Type: lexer.JOIN, Value: "JOIN"}},
-										formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
-										formatters.Token{Options: options, Token: lexer.Token{Type: lexer.ON, Value: "ON"}},
-										formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
-										formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "="}},
-										formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+										formatters.Token{Options: options, Type: lexer.JOIN, Value: "JOIN"},
+										formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
+										formatters.Token{Options: options, Type: lexer.ON, Value: "ON"},
+										formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
+										formatters.Token{Options: options, Type: lexer.IDENT, Value: "="},
+										formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 									},
 									IndentLevel: 0,
 								},
-								formatters.Token{Options: options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}},
+								formatters.Token{Options: options, Type: lexer.ENDPARENTHESIS, Value: ")"},
 							},
 							IndentLevel: 0,
 						},
@@ -203,45 +203,45 @@ func TestParse(t *testing.T) {
 				&formatters.GroupBy{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.GROUP, Value: "GROUP"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.BY, Value: "BY"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+						formatters.Token{Options: options, Type: lexer.GROUP, Value: "GROUP"},
+						formatters.Token{Options: options, Type: lexer.BY, Value: "BY"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 					},
 				},
 				&formatters.OrderBy{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.ORDER, Value: "ORDER"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.BY, Value: "BY"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+						formatters.Token{Options: options, Type: lexer.ORDER, Value: "ORDER"},
+						formatters.Token{Options: options, Type: lexer.BY, Value: "BY"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 					},
 				},
 				&formatters.Limit{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.LIMIT, Value: "LIMIT"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+						formatters.Token{Options: options, Type: lexer.LIMIT, Value: "LIMIT"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 					},
 				},
 				&formatters.TieGroup{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.UNION, Value: "UNION"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.ALL, Value: "ALL"}},
+						formatters.Token{Options: options, Type: lexer.UNION, Value: "UNION"},
+						formatters.Token{Options: options, Type: lexer.ALL, Value: "ALL"},
 					},
 				},
 				&formatters.Select{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.SELECT, Value: "SELECT"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+						formatters.Token{Options: options, Type: lexer.SELECT, Value: "SELECT"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 					},
 				},
 				&formatters.From{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.FROM, Value: "FROM"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+						formatters.Token{Options: options, Type: lexer.FROM, Value: "FROM"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 					},
 				},
 			},
@@ -261,17 +261,17 @@ func TestParse(t *testing.T) {
 				&formatters.Generic{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.UPDATE, Value: "UPDATE"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "user"}},
+						formatters.Token{Options: options, Type: lexer.UPDATE, Value: "UPDATE"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "user"},
 					},
 				},
 				&formatters.Set{
 					Options: options,
 					Elements: []formatters.Formatter{
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.SET, Value: "SET"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "point"}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "="}},
-						formatters.Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "0"}},
+						formatters.Token{Options: options, Type: lexer.SET, Value: "SET"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "point"},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "="},
+						formatters.Token{Options: options, Type: lexer.IDENT, Value: "0"},
 					},
 				},
 			},

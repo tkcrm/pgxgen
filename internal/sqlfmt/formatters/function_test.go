@@ -20,10 +20,10 @@ func TestFormatFunction(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.FUNCTION, Value: "SUM"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.STARTPARENTHESIS, Value: "("}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}},
+				Token{Options: options, Type: lexer.FUNCTION, Value: "SUM"},
+				Token{Options: options, Type: lexer.STARTPARENTHESIS, Value: "("},
+				Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
+				Token{Options: options, Type: lexer.ENDPARENTHESIS, Value: ")"},
 			},
 			want: " SUM(xxx)",
 		},

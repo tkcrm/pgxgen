@@ -1,6 +1,7 @@
 package ddlgen
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -120,10 +121,7 @@ func (g *postgresGenerator) columnLine(col *catalog.Column, table *catalog.Table
 	parts = append(parts, "    "+pgQuoteIdent(col.Name))
 
 	// Type with array dimensions — prefer FullType (includes length/precision)
-	typeName := col.FullType
-	if typeName == "" {
-		typeName = col.Type
-	}
+	typeName := cmp.Or(col.FullType, col.Type)
 	if col.IsArray {
 		typeName += strings.Repeat("[]", col.ArrayDims)
 	}
@@ -145,17 +143,14 @@ func (g *postgresGenerator) columnLine(col *catalog.Column, table *catalog.Table
 	// Inline REFERENCES for single-column FK without explicit name
 	for _, fk := range table.ForeignKeys {
 		if len(fk.Columns) == 1 && fk.Columns[0] == col.Name && fk.Name == "" {
-			ref := fmt.Sprintf("REFERENCES %s", pgQuoteIdent(fk.RefTable))
+			var ref strings.Builder
+			ref.WriteString("REFERENCES ")
+			ref.WriteString(pgQuoteIdent(fk.RefTable))
 			if len(fk.RefColumns) > 0 {
-				ref += fmt.Sprintf(" (%s)", joinQuoted(fk.RefColumns))
+				fmt.Fprintf(&ref, " (%s)", joinQuoted(fk.RefColumns))
 			}
-			if fk.OnDelete != "" && fk.OnDelete != "NO ACTION" {
-				ref += " ON DELETE " + fk.OnDelete
-			}
-			if fk.OnUpdate != "" && fk.OnUpdate != "NO ACTION" {
-				ref += " ON UPDATE " + fk.OnUpdate
-			}
-			parts = append(parts, ref)
+			writeForeignKeyActions(&ref, fk)
+			parts = append(parts, ref.String())
 		}
 	}
 
@@ -172,12 +167,7 @@ func (g *postgresGenerator) fkConstraintLine(fk *catalog.ForeignKey) string {
 	if len(fk.RefColumns) > 0 {
 		fmt.Fprintf(&sb, " (%s)", joinQuoted(fk.RefColumns))
 	}
-	if fk.OnDelete != "" && fk.OnDelete != "NO ACTION" {
-		sb.WriteString(" ON DELETE " + fk.OnDelete)
-	}
-	if fk.OnUpdate != "" && fk.OnUpdate != "NO ACTION" {
-		sb.WriteString(" ON UPDATE " + fk.OnUpdate)
-	}
+	writeForeignKeyActions(&sb, fk)
 	return sb.String()
 }
 

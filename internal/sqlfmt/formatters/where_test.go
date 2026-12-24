@@ -18,10 +18,10 @@ func TestFormatWhere(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.WHERE, Value: "WHERE"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "something1"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "="}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "something2"}},
+				Token{Options: options, Type: lexer.WHERE, Value: "WHERE"},
+				Token{Options: options, Type: lexer.IDENT, Value: "something1"},
+				Token{Options: options, Type: lexer.IDENT, Value: "="},
+				Token{Options: options, Type: lexer.IDENT, Value: "something2"},
 			},
 			want: "\nWHERE something1 = something2",
 		},

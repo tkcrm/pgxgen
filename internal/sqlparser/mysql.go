@@ -1,6 +1,7 @@
 package sqlparser
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"strings"
@@ -63,10 +64,7 @@ func (p *mysqlParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 }
 
 func (p *mysqlParser) handleCreateTable(cat *catalog.Catalog, n *pcast.CreateTableStmt) {
-	schemaName := n.Table.Schema.String()
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(n.Table.Schema.String(), cat.DefaultSchema)
 	tableName := n.Table.Name.String()
 
 	schema := p.getOrCreateSchema(cat, schemaName)
@@ -110,9 +108,8 @@ func (p *mysqlParser) convertColumnDef(def *pcast.ColumnDef) *catalog.Column {
 		IsUnsigned: mysql.HasUnsignedFlag(def.Tp.GetFlag()),
 	}
 
-	if def.Tp.GetFlen() >= 0 {
-		length := def.Tp.GetFlen()
-		col.Length = &length
+	if length := def.Tp.GetFlen(); length >= 0 {
+		col.Length = new(length)
 	}
 
 	// Extract column comment
@@ -128,10 +125,7 @@ func (p *mysqlParser) convertColumnDef(def *pcast.ColumnDef) *catalog.Column {
 }
 
 func (p *mysqlParser) handleAlterTable(cat *catalog.Catalog, n *pcast.AlterTableStmt) {
-	schemaName := n.Table.Schema.String()
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(n.Table.Schema.String(), cat.DefaultSchema)
 	tableName := n.Table.Name.String()
 
 	table := p.findTable(cat, schemaName, tableName)
@@ -188,10 +182,7 @@ func (p *mysqlParser) handleAlterTable(cat *catalog.Catalog, n *pcast.AlterTable
 
 func (p *mysqlParser) handleDropTable(cat *catalog.Catalog, n *pcast.DropTableStmt) {
 	for _, t := range n.Tables {
-		schemaName := t.Schema.String()
-		if schemaName == "" {
-			schemaName = cat.DefaultSchema
-		}
+		schemaName := cmp.Or(t.Schema.String(), cat.DefaultSchema)
 		tableName := t.Name.String()
 
 		for _, s := range cat.Schemas {
@@ -236,10 +227,7 @@ func (p *mysqlParser) handleCreateView(cat *catalog.Catalog, n *pcast.CreateView
 		return
 	}
 
-	schemaName := n.ViewName.Schema.String()
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(n.ViewName.Schema.String(), cat.DefaultSchema)
 	viewName := n.ViewName.Name.String()
 
 	schema := p.getOrCreateSchema(cat, schemaName)
@@ -457,10 +445,7 @@ func (p *mysqlParser) findTableOrViewColumns(cat *catalog.Catalog, name string) 
 
 func (p *mysqlParser) handleDropView(cat *catalog.Catalog, n *pcast.DropTableStmt) {
 	for _, t := range n.Tables {
-		schemaName := t.Schema.String()
-		if schemaName == "" {
-			schemaName = cat.DefaultSchema
-		}
+		schemaName := cmp.Or(t.Schema.String(), cat.DefaultSchema)
 		viewName := t.Name.String()
 
 		for _, s := range cat.Schemas {

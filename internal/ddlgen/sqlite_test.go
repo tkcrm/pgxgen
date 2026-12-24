@@ -105,7 +105,7 @@ func TestSqliteGenerateWithForeignKeys(t *testing.T) {
 							{Name: "parent_id", Type: "INTEGER", FullType: "INTEGER", NotNull: true},
 						},
 						ForeignKeys: []*catalog.ForeignKey{
-							{Columns: []string{"parent_id"}, RefTable: "parents", RefColumns: []string{"id"}, OnDelete: "CASCADE"},
+							{Columns: []string{"parent_id"}, RefTable: "parents", RefColumns: []string{"id"}, OnDelete: "CASCADE", OnUpdate: "NO ACTION"},
 						},
 					},
 				},
@@ -126,11 +126,9 @@ func TestSqliteGenerateWithForeignKeys(t *testing.T) {
 		t.Error("parents should appear before children (FK ordering)")
 	}
 
-	if !strings.Contains(ddl, `REFERENCES "parents"`) {
-		t.Error("missing FK REFERENCES")
-	}
-	if !strings.Contains(ddl, "ON DELETE CASCADE") {
-		t.Error("missing ON DELETE CASCADE")
+	const want = `"parent_id" INTEGER NOT NULL REFERENCES "parents"("id") ON DELETE CASCADE`
+	if !strings.Contains(ddl, want) || strings.Contains(ddl, "ON UPDATE") {
+		t.Errorf("expected %q without an ON UPDATE clause in DDL:\n%s", want, ddl)
 	}
 }
 

@@ -256,6 +256,7 @@ func TestPg_GeographyTypeOverride(t *testing.T) {
 
 	assert.Contains(t, output, "\tLngLat orb.Point ")
 	assert.NotContains(t, output, "interface{}")
+	assert.NotContains(t, output, " any ")
 }
 
 // --- sqlc column overrides: custom go_type ---

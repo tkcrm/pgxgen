@@ -93,8 +93,8 @@ When resolving a column's Go type, pgxgen checks in this order (highest priority
 
 | SQL Type      | pgx/v5                   | pgx/v4          | database/sql                |
 | ------------- | ------------------------ | --------------- | --------------------------- |
-| hstore        | `pgtype.Hstore`          | `pgtype.Hstore` | `interface{}`               |
-| bit, varbit   | `pgtype.Bits`            | `pgtype.Varbit` | `interface{}`               |
+| hstore        | `pgtype.Hstore`          | `pgtype.Hstore` | `any`               |
+| bit, varbit   | `pgtype.Bits`            | `pgtype.Varbit` | `any`               |
 | ltree, lquery | `string` / `pgtype.Text` | `string`        | `string` / `sql.NullString` |
 
 ### Enums

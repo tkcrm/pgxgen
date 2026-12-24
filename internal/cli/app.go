@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -154,7 +156,7 @@ func newSchemaCmd(_ logger.Logger) *cli.Command {
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.NArg() < 1 {
-				return fmt.Errorf("path argument is required\nusage: pgxgen schema <path> [--engine <engine>]")
+				return errors.New("path argument is required\nusage: pgxgen schema <path> [--engine <engine>]")
 			}
 			dir := cmd.Args().First()
 			engine := cmd.String("engine")
@@ -328,45 +330,30 @@ func newInitCmd(l logger.Logger) *cli.Command {
 			// 1. Engine
 			fmt.Print("Database engine (postgresql/mysql/sqlite) [postgresql]: ")
 			engine, _ := reader.ReadString('\n')
-			engine = strings.TrimSpace(engine)
-			if engine == "" {
-				engine = "postgresql"
-			}
+			engine = cmp.Or(strings.TrimSpace(engine), "postgresql")
 
 			// 2. Schema dir
-			defaultSchemaDir := fmt.Sprintf("sql/migrations/%s", engine)
+			defaultSchemaDir := "sql/migrations/" + engine
 			fmt.Printf("Schema directory [%s]: ", defaultSchemaDir)
 			schemaDir, _ := reader.ReadString('\n')
-			schemaDir = strings.TrimSpace(schemaDir)
-			if schemaDir == "" {
-				schemaDir = defaultSchemaDir
-			}
+			schemaDir = cmp.Or(strings.TrimSpace(schemaDir), defaultSchemaDir)
 
 			// 3. Queries dir prefix
-			defaultQueriesPrefix := fmt.Sprintf("sql/queries/%s", engine)
+			defaultQueriesPrefix := "sql/queries/" + engine
 			fmt.Printf("Queries directory prefix [%s]: ", defaultQueriesPrefix)
 			queriesPrefix, _ := reader.ReadString('\n')
-			queriesPrefix = strings.TrimSpace(queriesPrefix)
-			if queriesPrefix == "" {
-				queriesPrefix = defaultQueriesPrefix
-			}
+			queriesPrefix = cmp.Or(strings.TrimSpace(queriesPrefix), defaultQueriesPrefix)
 
 			// 4. Output dir prefix
 			defaultOutputPrefix := "internal/store/repos"
 			fmt.Printf("Output directory prefix [%s]: ", defaultOutputPrefix)
 			outputPrefix, _ := reader.ReadString('\n')
-			outputPrefix = strings.TrimSpace(outputPrefix)
-			if outputPrefix == "" {
-				outputPrefix = defaultOutputPrefix
-			}
+			outputPrefix = cmp.Or(strings.TrimSpace(outputPrefix), defaultOutputPrefix)
 
 			// 5. Models
 			fmt.Print("Generate Go models? (y/n) [y]: ")
 			modelsAnswer, _ := reader.ReadString('\n')
-			modelsAnswer = strings.TrimSpace(strings.ToLower(modelsAnswer))
-			if modelsAnswer == "" {
-				modelsAnswer = "y"
-			}
+			modelsAnswer = cmp.Or(strings.TrimSpace(strings.ToLower(modelsAnswer)), "y")
 
 			modelsSection := ""
 			if modelsAnswer == "y" || modelsAnswer == "yes" {
@@ -382,10 +369,7 @@ func newInitCmd(l logger.Logger) *cli.Command {
 			// 6. sqlc
 			fmt.Print("Use sqlc for query code generation? (y/n) [y]: ")
 			sqlcAnswer, _ := reader.ReadString('\n')
-			sqlcAnswer = strings.TrimSpace(strings.ToLower(sqlcAnswer))
-			if sqlcAnswer == "" {
-				sqlcAnswer = "y"
-			}
+			sqlcAnswer = cmp.Or(strings.TrimSpace(strings.ToLower(sqlcAnswer)), "y")
 
 			sqlcSection := ""
 			if sqlcAnswer == "y" || sqlcAnswer == "yes" {
@@ -637,7 +621,7 @@ func newFmtCmd(l logger.Logger) *cli.Command {
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.NArg() < 1 {
-				return fmt.Errorf("path argument is required\nusage: pgxgen fmt <path> [--check] [--yes] [--engine <engine>]")
+				return errors.New("path argument is required\nusage: pgxgen fmt <path> [--check] [--yes] [--engine <engine>]")
 			}
 			target := cmd.Args().First()
 			check := cmd.Bool("check")

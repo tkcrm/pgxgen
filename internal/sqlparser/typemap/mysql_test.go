@@ -186,7 +186,7 @@ func TestMysqlEnumColumn(t *testing.T) {
 func TestMysqlUnknownType(t *testing.T) {
 	m := &mysqlMapper{}
 	got := m.GoType(col("unknown_type", true), noEnums, Options{})
-	if got != "interface{}" {
-		t.Errorf("unknown = %q, want interface{}", got)
+	if got != "any" {
+		t.Errorf("unknown = %q, want any", got)
 	}
 }

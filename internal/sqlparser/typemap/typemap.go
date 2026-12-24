@@ -1,6 +1,7 @@
 package typemap
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 type Options struct {
 	SqlPackage          string // "pgx/v5", "pgx/v4", "database/sql"
 	EmitPointersForNull bool
+	EnumNames           map[*catalog.Enum]string
 	DefaultSchema       string // default database schema (e.g. "public" for PostgreSQL)
 }
 
@@ -31,6 +33,18 @@ func NewTypeMapper(engine string) (TypeMapper, error) {
 	default:
 		return nil, fmt.Errorf("unsupported engine: %s", engine)
 	}
+}
+
+func (o Options) enumType(enum *catalog.Enum, notNull bool) string {
+	name := o.EnumNames[enum]
+	if name == "" {
+		schema := cmp.Or(o.DefaultSchema, "public")
+		name = structName(enumGoName(enum, schema))
+	}
+	if !notNull {
+		return "Null" + name
+	}
+	return name
 }
 
 type sqlDriver int

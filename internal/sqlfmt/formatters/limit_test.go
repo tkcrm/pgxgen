@@ -18,23 +18,23 @@ func TestFormatLimit(t *testing.T) {
 		{
 			name: "normalcase",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.LIMIT, Value: "LIMIT"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "123"}},
+				Token{Options: options, Type: lexer.LIMIT, Value: "LIMIT"},
+				Token{Options: options, Type: lexer.IDENT, Value: "123"},
 			},
 			want: "\nLIMIT 123",
 		},
 		{
 			name: "normalcase",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.OFFSET, Value: "OFFSET"}},
+				Token{Options: options, Type: lexer.OFFSET, Value: "OFFSET"},
 			},
 			want: "\nOFFSET",
 		},
 		{
 			name: "normalcase",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.FETCH, Value: "FETCH"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.FIRST, Value: "FIRST"}},
+				Token{Options: options, Type: lexer.FETCH, Value: "FETCH"},
+				Token{Options: options, Type: lexer.FIRST, Value: "FIRST"},
 			},
 			want: "\nFETCH FIRST",
 		},

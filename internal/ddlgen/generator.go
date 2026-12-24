@@ -2,6 +2,7 @@ package ddlgen
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 )
@@ -20,5 +21,16 @@ func New(engine string) (Generator, error) {
 		return &sqliteGenerator{}, nil
 	default:
 		return nil, fmt.Errorf("ddlgen: unsupported engine %q", engine)
+	}
+}
+
+func writeForeignKeyActions(sb *strings.Builder, fk *catalog.ForeignKey) {
+	if fk.OnDelete != "" && fk.OnDelete != "NO ACTION" {
+		sb.WriteString(" ON DELETE ")
+		sb.WriteString(fk.OnDelete)
+	}
+	if fk.OnUpdate != "" && fk.OnUpdate != "NO ACTION" {
+		sb.WriteString(" ON UPDATE ")
+		sb.WriteString(fk.OnUpdate)
 	}
 }

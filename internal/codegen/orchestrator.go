@@ -3,8 +3,9 @@ package codegen
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,15 +44,7 @@ func NewOrchestrator(l logger.Logger, cfg *config.V2Config, configPath string) *
 }
 
 func (o *Orchestrator) shouldRun(target string, opts GenerateOpts) bool {
-	if len(opts.Targets) == 0 {
-		return true
-	}
-	for _, t := range opts.Targets {
-		if t == "all" || t == target {
-			return true
-		}
-	}
-	return false
+	return len(opts.Targets) == 0 || slices.Contains(opts.Targets, "all") || slices.Contains(opts.Targets, target)
 }
 
 // Generate runs all configured generators.
@@ -135,7 +128,7 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 			if err := gen.Run(&schema); err != nil {
 				return nil, fmt.Errorf("run sqlc for schema %s: %w", schema.Name, err)
 			}
-			debugf("sqlc generate + post-process: %s", time.Since(stepStart))
+			debugf("sqlc generate: %s", time.Since(stepStart))
 		}
 
 		// 4. Generate constants (reuse parsed catalog)
@@ -189,11 +182,7 @@ func (o *Orchestrator) generateCrud(schema *config.SchemaConfig, cat *catalog.Ca
 
 	gen := crud.New(eng)
 
-	tableNames := make([]string, 0, len(schema.Tables))
-	for name := range schema.Tables {
-		tableNames = append(tableNames, name)
-	}
-	sort.Strings(tableNames)
+	tableNames := slices.Sorted(maps.Keys(schema.Tables))
 
 	var results []GenerationResult
 

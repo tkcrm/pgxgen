@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -132,7 +133,7 @@ func (r *Parser) Parse() ([]formatters.Formatter, error) {
 
 	// Verify that there is an EOF token at the end
 	if r.tokens[len(r.tokens)-1].Type != lexer.EOF {
-		return nil, fmt.Errorf("missing EOF token")
+		return nil, errors.New("missing EOF token")
 	}
 
 	// Iterate and process segments until EOF is reached. Sequential segments are processed by this loop.
@@ -209,7 +210,7 @@ func (r *Parser) parseSegment() (int, error) {
 				// Create new parser for subsegment
 				segmentParser, errSegmentParser := NewParser(r.tokens[idx:], r.options)
 				if errSegmentParser != nil {
-					return 0, fmt.Errorf("invalid segment: %s", errSegmentParser)
+					return 0, fmt.Errorf("invalid segment: %w", errSegmentParser)
 				}
 
 				// Check if segment parser actually contains a suitable end token
@@ -248,10 +249,8 @@ func (r *Parser) parseSegment() (int, error) {
 		// Append token to result
 		r.result = append(r.result, formatters.Token{
 			Options: r.options,
-			Token: lexer.Token{
-				Type:  tokenCurrent.Type,
-				Value: tokenCurrent.Value,
-			},
+			Type:    tokenCurrent.Type,
+			Value:   tokenCurrent.Value,
 		})
 
 		// Increase index to continue with next token
@@ -382,10 +381,9 @@ func (r *Parser) buildFormatter() formatters.Formatter {
 	case lexer.COMMENT: // Just in case first element of SQL string is query.
 		// Otherwise, comment is just a normal token within a series of elements of another formatter
 		return &formatters.Token{
-			Options: r.options, Token: lexer.Token{
-				Type:  firstElement.Type,
-				Value: firstElement.Value,
-			},
+			Options: r.options,
+			Type:    firstElement.Type,
+			Value:   firstElement.Value,
 		}
 	case lexer.SELECT:
 		return &formatters.Select{Options: r.options, Elements: elements}
@@ -424,14 +422,14 @@ func (r *Parser) buildFormatter() formatters.Formatter {
 	case lexer.CASE:
 
 		// End token of CASE group("END") has to be added to the group
-		endToken := formatters.Token{Options: r.options, Token: lexer.Token{Type: lexer.END, Value: "END"}}
+		endToken := formatters.Token{Options: r.options, Type: lexer.END, Value: "END"}
 		elements = append(elements, endToken)
 		return &formatters.Case{Options: r.options, Elements: elements}
 
 	case lexer.STARTPARENTHESIS:
 
 		// End token of sub query group (")") has to be added in the group
-		endToken := formatters.Token{Options: r.options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}}
+		endToken := formatters.Token{Options: r.options, Type: lexer.ENDPARENTHESIS, Value: ")"}
 		elements = append(elements, endToken)
 
 		// Create subquery indenter if first keyword is SELECT or related keyword. Subqueries are not a
@@ -447,14 +445,14 @@ func (r *Parser) buildFormatter() formatters.Formatter {
 	case lexer.FUNCTION:
 
 		// End token of function group (")") has to be added in the group
-		endToken := formatters.Token{Options: r.options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}}
+		endToken := formatters.Token{Options: r.options, Type: lexer.ENDPARENTHESIS, Value: ")"}
 		elements = append(elements, endToken)
 		return &formatters.Function{Options: r.options, Elements: elements}
 
 	case lexer.TYPE:
 
 		// End token of TYPE group (")") has to be added in the group
-		endToken := formatters.Token{Options: r.options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}}
+		endToken := formatters.Token{Options: r.options, Type: lexer.ENDPARENTHESIS, Value: ")"}
 		elements = append(elements, endToken)
 		return &formatters.Type{Options: r.options, Elements: elements}
 

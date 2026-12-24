@@ -18,10 +18,10 @@ func TestFormatInsert(t *testing.T) {
 		{
 			name: "normalcase",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.INSERT, Value: "INSERT"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.INTO, Value: "INTO"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxxx"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxxx"}},
+				Token{Options: options, Type: lexer.INSERT, Value: "INSERT"},
+				Token{Options: options, Type: lexer.INTO, Value: "INTO"},
+				Token{Options: options, Type: lexer.IDENT, Value: "xxxxxx"},
+				Token{Options: options, Type: lexer.IDENT, Value: "xxxxxx"},
 			},
 			want: "\nINSERT INTO xxxxxx xxxxxx",
 		},

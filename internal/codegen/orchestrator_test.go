@@ -1,7 +1,6 @@
 package codegen
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -88,13 +87,14 @@ func TestGenerate_CrudWrittenBeforeSqlc(t *testing.T) {
 	require.NoDirExists(t, queriesPath, "queries dir must not pre-exist — this is the fresh-project scenario")
 
 	orch := NewOrchestrator(logger.New(), cfg, configPath)
-	_, err := orch.Generate(context.Background(), GenerateOpts{})
+	_, err := orch.Generate(t.Context(), GenerateOpts{})
 	require.NoError(t, err, "Generate must succeed on a fresh project")
 
 	assert.FileExists(t, filepath.Join(queriesPath, "users_gen.sql"), "CRUD SQL must be written")
 
 	sqlcOutDir := filepath.Join(tmp, "internal", "store", "repos", "users")
 	assert.DirExists(t, sqlcOutDir, "sqlc must have produced its output directory")
+	assert.FileExists(t, filepath.Join(sqlcOutDir, "models.go"), "without models config sqlc owns the models")
 
 	entries, err := os.ReadDir(sqlcOutDir)
 	require.NoError(t, err)
@@ -151,7 +151,7 @@ CREATE TABLE myschema.users (
 	}
 
 	orch := NewOrchestrator(logger.New(), cfg, configPath)
-	_, err := orch.Generate(context.Background(), GenerateOpts{Targets: []string{"crud"}})
+	_, err := orch.Generate(t.Context(), GenerateOpts{Targets: []string{"crud"}})
 	require.NoError(t, err)
 
 	// File should use schema-prefixed Go name for path
@@ -232,7 +232,7 @@ CREATE TABLE shop.orders (
 	}
 
 	orch := NewOrchestrator(logger.New(), cfg, configPath)
-	_, err := orch.Generate(context.Background(), GenerateOpts{Targets: []string{"crud"}})
+	_, err := orch.Generate(t.Context(), GenerateOpts{Targets: []string{"crud"}})
 	require.NoError(t, err)
 
 	// Public schema table — bare name paths
@@ -269,7 +269,7 @@ func TestGenerate_DryRunSkipsWritesAndSqlc(t *testing.T) {
 	cfg := newTestConfig(true)
 
 	orch := NewOrchestrator(logger.New(), cfg, configPath)
-	_, err := orch.Generate(context.Background(), GenerateOpts{DryRun: true})
+	_, err := orch.Generate(t.Context(), GenerateOpts{DryRun: true})
 	require.NoError(t, err)
 
 	assert.NoDirExists(t, filepath.Join(tmp, "sql", "queries"), "dry-run must not write CRUD files")
@@ -284,7 +284,7 @@ func TestGenerate_CrudOnlyTargetSkipsSqlc(t *testing.T) {
 	cfg := newTestConfig(true)
 
 	orch := NewOrchestrator(logger.New(), cfg, configPath)
-	_, err := orch.Generate(context.Background(), GenerateOpts{Targets: []string{"crud"}})
+	_, err := orch.Generate(t.Context(), GenerateOpts{Targets: []string{"crud"}})
 	require.NoError(t, err)
 
 	assert.FileExists(t, filepath.Join(tmp, "sql", "queries", "users", "users_gen.sql"))
@@ -300,7 +300,7 @@ func TestGenerate_SqlcConfigRemovedByDefault(t *testing.T) {
 	cfg := newTestConfig(true)
 
 	orch := NewOrchestrator(logger.New(), cfg, configPath)
-	_, err := orch.Generate(context.Background(), GenerateOpts{})
+	_, err := orch.Generate(t.Context(), GenerateOpts{})
 	require.NoError(t, err)
 
 	assert.NoFileExists(t, filepath.Join(tmp, ".pgxgen", "sqlc.yaml"), "sqlc.yaml must be removed after run")
@@ -315,7 +315,7 @@ func TestGenerate_SqlcConfigKeptWhenFlagSet(t *testing.T) {
 	cfg.Schemas[0].Sqlc.KeepGeneratedConfig = true
 
 	orch := NewOrchestrator(logger.New(), cfg, configPath)
-	_, err := orch.Generate(context.Background(), GenerateOpts{})
+	_, err := orch.Generate(t.Context(), GenerateOpts{})
 	require.NoError(t, err)
 
 	sqlcPath := filepath.Join(tmp, ".pgxgen", "sqlc.yaml")

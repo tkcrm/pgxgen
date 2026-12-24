@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -168,10 +169,7 @@ func MigrateV1ToV2(pgxgenPath, sqlcPath string) ([]byte, error) {
 	}
 
 	for _, m := range v1.Generate.Models {
-		engine := m.Engine
-		if engine == "" {
-			engine = "postgresql"
-		}
+		engine := cmp.Or(m.Engine, "postgresql")
 		v2.Schemas = append(v2.Schemas, SchemaConfig{
 			Name:      inferSchemaName(m.SchemaDir),
 			Engine:    engine,

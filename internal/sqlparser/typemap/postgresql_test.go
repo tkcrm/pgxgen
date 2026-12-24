@@ -370,8 +370,8 @@ func TestPostgresHstoreType(t *testing.T) {
 func TestPostgresUnknownType(t *testing.T) {
 	m := &postgresMapper{}
 	got := m.GoType(col("completely_unknown_type", true), noEnums, Options{})
-	if got != "interface{}" {
-		t.Errorf("unknown type = %q, want interface{}", got)
+	if got != "any" {
+		t.Errorf("unknown type = %q, want any", got)
 	}
 }
 
@@ -379,12 +379,12 @@ func TestPostgresVoidAndAny(t *testing.T) {
 	m := &postgresMapper{}
 
 	got := m.GoType(col("void", true), noEnums, Options{})
-	if got != "interface{}" {
-		t.Errorf("void = %q, want interface{}", got)
+	if got != "any" {
+		t.Errorf("void = %q, want any", got)
 	}
 
 	got = m.GoType(col("any", true), noEnums, Options{})
-	if got != "interface{}" {
-		t.Errorf("any = %q, want interface{}", got)
+	if got != "any" {
+		t.Errorf("any = %q, want any", got)
 	}
 }

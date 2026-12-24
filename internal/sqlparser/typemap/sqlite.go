@@ -57,7 +57,7 @@ func (m *sqliteMapper) GoType(col *catalog.Column, _ []*catalog.Enum, opts Optio
 		return "json.RawMessage"
 
 	case "any":
-		return "interface{}"
+		return "any"
 	}
 
 	switch {
@@ -87,6 +87,6 @@ func (m *sqliteMapper) GoType(col *catalog.Column, _ []*catalog.Enum, opts Optio
 		return "sql.NullFloat64"
 
 	default:
-		return "interface{}"
+		return "any"
 	}
 }

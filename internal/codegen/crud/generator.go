@@ -2,10 +2,11 @@ package crud
 
 import (
 	"bytes"
+	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"text/template"
 
@@ -61,11 +62,7 @@ func (g *Generator) GenerateTable(
 	}
 
 	// Sort method keys for deterministic output
-	methodKeys := make([]string, 0, len(tableConfig.Crud.Methods))
-	for k := range tableConfig.Crud.Methods {
-		methodKeys = append(methodKeys, k)
-	}
-	sort.Strings(methodKeys)
+	methodKeys := slices.Sorted(maps.Keys(tableConfig.Crud.Methods))
 
 	var buf bytes.Buffer
 
@@ -151,14 +148,7 @@ func (g *Generator) buildTemplateData(
 		}
 		filtered := filterColumns(allColumns, methodCfg.SkipColumns)
 		data.Columns = g.buildSetColumns(filtered, methodCfg.ColumnValues, &paramIndex)
-		// Add primary column to WHERE
-		where := cloneWhere(methodCfg.Where)
-		if tableConfig.PrimaryColumn != "" {
-			if where == nil {
-				where = make(map[string]config.WhereParamConfig)
-			}
-			where[tableConfig.PrimaryColumn] = config.WhereParamConfig{}
-		}
+		where := withPrimaryColumn(methodCfg.Where, tableConfig.PrimaryColumn)
 		data.WhereClause = g.buildWhereClause(where, methodCfg.WhereAdditional, &paramIndex)
 
 	case "delete":
@@ -167,24 +157,12 @@ func (g *Generator) buildTemplateData(
 		} else {
 			templateFile = "delete"
 		}
-		where := cloneWhere(methodCfg.Where)
-		if tableConfig.PrimaryColumn != "" {
-			if where == nil {
-				where = make(map[string]config.WhereParamConfig)
-			}
-			where[tableConfig.PrimaryColumn] = config.WhereParamConfig{}
-		}
+		where := withPrimaryColumn(methodCfg.Where, tableConfig.PrimaryColumn)
 		data.WhereClause = g.buildWhereClause(where, methodCfg.WhereAdditional, &paramIndex)
 
 	case "get":
 		templateFile = "get"
-		where := cloneWhere(methodCfg.Where)
-		if tableConfig.PrimaryColumn != "" {
-			if where == nil {
-				where = make(map[string]config.WhereParamConfig)
-			}
-			where[tableConfig.PrimaryColumn] = config.WhereParamConfig{}
-		}
+		where := withPrimaryColumn(methodCfg.Where, tableConfig.PrimaryColumn)
 		data.WhereClause = g.buildWhereClause(where, methodCfg.WhereAdditional, &paramIndex)
 		if tableConfig.SoftDelete != nil {
 			data.SoftDeleteWhere = true
@@ -219,13 +197,13 @@ func (g *Generator) buildTemplateData(
 
 	case "batch_create":
 		if g.eng.Name() == "sqlite" {
-			return nil, "", fmt.Errorf("batch_create is not supported for SQLite (sqlc :copyfrom requires pgx or go-sql-driver/mysql)")
+			return nil, "", errors.New("batch_create is not supported for SQLite (sqlc :copyfrom requires pgx or go-sql-driver/mysql)")
 		}
 		templateFile = "batch_create"
 		filtered := filterColumns(allColumns, methodCfg.SkipColumns)
 		// For copyfrom, columns with column_values (SQL expressions) cannot be used
 		// since CopyFrom doesn't execute SQL. Exclude them — DB defaults will apply.
-		filtered = filterColumns(filtered, columnValueKeys(methodCfg.ColumnValues))
+		filtered = filterColumns(filtered, slices.Collect(maps.Keys(methodCfg.ColumnValues)))
 		data.Columns = g.buildColumns(filtered, nil, &paramIndex)
 
 	default:
@@ -311,11 +289,7 @@ func (g *Generator) buildWhereClause(
 	var parts []string
 
 	// Sort WHERE keys for deterministic output
-	keys := make([]string, 0, len(where))
-	for k := range where {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(where))
 
 	for _, col := range keys {
 		wp := where[col]
@@ -327,10 +301,7 @@ func (g *Generator) buildWhereClause(
 				parts = append(parts, fmt.Sprintf("%s %s", col, wp.Value))
 			}
 		} else {
-			operator := wp.Operator
-			if operator == "" {
-				operator = "="
-			}
+			operator := cmp.Or(wp.Operator, "=")
 			parts = append(parts, fmt.Sprintf("%s%s%s", col, operator, g.eng.ParamPlaceholder(*paramIndex)))
 			*paramIndex++
 		}
@@ -384,20 +355,14 @@ func filterColumns(columns, skip []string) []string {
 	return result
 }
 
-func columnValueKeys(cv map[string]string) []string {
-	keys := make([]string, 0, len(cv))
-	for k := range cv {
-		keys = append(keys, k)
+// withPrimaryColumn preserves the configured WHERE clauses for subsequent generations.
+func withPrimaryColumn(where map[string]config.WhereParamConfig, primary string) map[string]config.WhereParamConfig {
+	if primary == "" {
+		return where
 	}
-	return keys
-}
-
-func cloneWhere(w map[string]config.WhereParamConfig) map[string]config.WhereParamConfig {
-	if w == nil {
-		return nil
-	}
-	result := make(map[string]config.WhereParamConfig, len(w))
-	maps.Copy(result, w)
+	result := make(map[string]config.WhereParamConfig, len(where)+1)
+	maps.Copy(result, where)
+	result[primary] = config.WhereParamConfig{}
 	return result
 }
 

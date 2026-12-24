@@ -18,9 +18,9 @@ func TestFormatOr(t *testing.T) {
 		{
 			name: "normalcase",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.OR, Value: "OR"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "something1"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "something2"}},
+				Token{Options: options, Type: lexer.OR, Value: "OR"},
+				Token{Options: options, Type: lexer.IDENT, Value: "something1"},
+				Token{Options: options, Type: lexer.IDENT, Value: "something2"},
 			},
 			want: "\nOR something1 something2",
 		},

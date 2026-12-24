@@ -2,11 +2,16 @@ package models
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"go/format"
+	"maps"
+	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jinzhu/inflection"
 	"github.com/tkcrm/pgxgen/internal/config"
@@ -101,10 +106,7 @@ func GenerateFromV2Config(
 		return fmt.Errorf("create type mapper: %w", err)
 	}
 
-	sqlPackage := modelsCfg.SqlPackage
-	if sqlPackage == "" {
-		sqlPackage = "pgx/v5"
-	}
+	sqlPackage := cmp.Or(modelsCfg.SqlPackage, "pgx/v5")
 
 	emitPointers := modelsCfg.EmitPointersForNull
 
@@ -119,6 +121,10 @@ func GenerateFromV2Config(
 	if sqlcCfg != nil {
 		sqlcOverrides = sqlcCfg.Overrides
 		sqlcDefaults = sqlcCfg.Defaults
+		// A schema with sqlc: {} still uses sqlc's model naming rules.
+		if sqlcDefaults == nil {
+			sqlcDefaults = &config.SqlcDefaultsConfig{}
+		}
 	}
 
 	code, err := renderModels(modelsCfg, cat, mapper, mapOpts, sqlcOverrides, sqlcDefaults)
@@ -228,22 +234,29 @@ func renderModelsRaw(
 		})
 	}
 
-	sort.Slice(allEnumEntries, func(i, j int) bool {
-		return allEnumEntries[i].goName < allEnumEntries[j].goName
+	slices.SortFunc(allEnumEntries, func(a, b enumEntry) int {
+		return cmp.Compare(a.goName, b.goName)
 	})
-	sort.Slice(allTables, func(i, j int) bool {
-		return inflection.Singular(sqlcGoName(allTables[i].Name, allTables[i].Schema, cat.DefaultSchema)) <
-			inflection.Singular(sqlcGoName(allTables[j].Name, allTables[j].Schema, cat.DefaultSchema))
+	slices.SortFunc(allTables, func(a, b *catalog.Table) int {
+		return cmp.Compare(singularTableName(sqlcGoName(a.Name, a.Schema, cat.DefaultSchema)),
+			singularTableName(sqlcGoName(b.Name, b.Schema, cat.DefaultSchema)))
 	})
-	sort.Slice(allViews, func(i, j int) bool {
-		return inflection.Singular(sqlcGoName(allViews[i].Name, allViews[i].Schema, cat.DefaultSchema)) <
-			inflection.Singular(sqlcGoName(allViews[j].Name, allViews[j].Schema, cat.DefaultSchema))
+	slices.SortFunc(allViews, func(a, b *catalog.View) int {
+		return cmp.Compare(singularTableName(sqlcGoName(a.Name, a.Schema, cat.DefaultSchema)),
+			singularTableName(sqlcGoName(b.Name, b.Schema, cat.DefaultSchema)))
 	})
 
 	// First pass: render body to collect which types are used
 	var body bytes.Buffer
+	mapOpts.EnumNames = make(map[*catalog.Enum]string, len(allEnumEntries))
 	for _, entry := range allEnumEntries {
-		renderEnum(&body, entry.goName, entry.enum)
+		name := modelIdentifier(entry.goName, sqlcOverrides, sqlcDefaults)
+		mapOpts.EnumNames[entry.enum] = name
+		renderEnum(&body, name, entry.enum)
+		// sqlc also references nullable variants in query results (e.g. outer joins).
+		if sqlcDefaults != nil && !slices.Contains(cfg.CustomTypes, "Null"+name) {
+			fmt.Fprintf(&body, "type Null%s = sql.Null[%s]\n\n", name, name)
+		}
 	}
 	for _, table := range allTables {
 		goName := sqlcGoName(table.Name, table.Schema, cat.DefaultSchema)
@@ -265,11 +278,7 @@ func renderModelsRaw(
 	if len(importsNeeded) > 0 {
 		buf.WriteString("import (\n")
 		// Sort imports for deterministic output
-		sortedImports := make([]string, 0, len(importsNeeded))
-		for imp := range importsNeeded {
-			sortedImports = append(sortedImports, imp)
-		}
-		sort.Strings(sortedImports)
+		sortedImports := slices.Sorted(maps.Keys(importsNeeded))
 		for _, imp := range sortedImports {
 			fmt.Fprintf(&buf, "\t%q\n", imp)
 		}
@@ -334,8 +343,8 @@ func extractImportPath(v any) string {
 	switch t := v.(type) {
 	case string:
 		// "github.com/google/uuid.UUID" → "github.com/google/uuid"
-		if idx := strings.LastIndex(t, "."); idx > 0 {
-			return t[:idx]
+		if prefix, _, ok := strings.CutLast(t, "."); ok {
+			return prefix
 		}
 	case map[string]any:
 		if imp, ok := t["import"].(string); ok {
@@ -345,9 +354,7 @@ func extractImportPath(v any) string {
 	return ""
 }
 
-func renderEnum(buf *bytes.Buffer, goName string, enum *catalog.Enum) {
-	typeName := toCamelCase(goName)
-
+func renderEnum(buf *bytes.Buffer, typeName string, enum *catalog.Enum) {
 	fmt.Fprintf(buf, "type %s string\n\n", typeName)
 	buf.WriteString("const (\n")
 	for _, val := range enum.Values {
@@ -363,13 +370,55 @@ func renderEnum(buf *bytes.Buffer, goName string, enum *catalog.Enum) {
 		if i > 0 {
 			buf.WriteString(",\n\t\t")
 		}
-		buf.WriteString(typeName + toCamelCase(val))
+		buf.WriteString(typeName)
+		buf.WriteString(toCamelCase(val))
 	}
 	buf.WriteString(":\n")
 	buf.WriteString("\t\treturn true\n")
 	buf.WriteString("\t}\n")
 	buf.WriteString("\treturn false\n")
 	buf.WriteString("}\n\n")
+}
+
+// sqlc uses only "id" as an initialism, so role_ids must match the
+// RoleIds field referenced by Scan. Keep standalone model naming unchanged.
+func modelIdentifier(name string, overrides *config.SqlcOverridesConfig, defaults *config.SqlcDefaultsConfig) string {
+	if overrides != nil && overrides.Rename[name] != "" {
+		return overrides.Rename[name]
+	}
+	if defaults == nil {
+		return toCamelCase(name)
+	}
+
+	var out strings.Builder
+	for _, part := range strings.FieldsFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if part == "id" {
+			out.WriteString("ID")
+			continue
+		}
+		first, size := utf8.DecodeRuneInString(part)
+		if out.Len() == 0 && unicode.IsDigit(first) {
+			out.WriteByte('_')
+		}
+		out.WriteRune(unicode.ToUpper(first))
+		out.WriteString(part[size:])
+	}
+	return out.String()
+}
+
+// sqlc applies these exceptions before looking up Go renames.
+func singularTableName(name string) string {
+	switch strings.ToLower(name) {
+	case "campus", "meta", "metadata":
+		return name
+	case "calories":
+		return "calorie"
+	case "waves":
+		return "wave"
+	}
+	return inflection.Singular(name)
 }
 
 func renderStruct(
@@ -385,9 +434,12 @@ func renderStruct(
 	sqlcOverrides *config.SqlcOverridesConfig,
 	sqlcDefaults *config.SqlcDefaultsConfig,
 ) {
-	// Singularize and PascalCase the Go name (matches sqlc's naming convention).
-	// For non-default schemas, goName is "schema_table" (e.g. "shop_shops" → "ShopShop").
-	structName := toCamelCase(inflection.Singular(goName))
+	if sqlcDefaults == nil {
+		goName = inflection.Singular(goName)
+	} else if !sqlcDefaults.EmitExactTableNames {
+		goName = singularTableName(goName)
+	}
+	structName := modelIdentifier(goName, sqlcOverrides, sqlcDefaults)
 
 	if comment != "" {
 		fmt.Fprintf(buf, "// %s %s\n", structName, comment)
@@ -396,13 +448,13 @@ func renderStruct(
 	fmt.Fprintf(buf, "type %s struct {\n", structName)
 
 	for _, col := range columns {
-		fieldName := toCamelCase(col.Name)
+		fieldName := modelIdentifier(col.Name, sqlcOverrides, sqlcDefaults)
 		fieldType := resolveType(cfg, tableName, col, mapper, enums, mapOpts, sqlcOverrides)
 		tags := buildTags(cfg, tableName, col, sqlcOverrides, sqlcDefaults)
 
 		tagStr := ""
 		if len(tags) > 0 {
-			tagStr = fmt.Sprintf(" `%s`", strings.Join(tags, " "))
+			tagStr = fmt.Sprintf(" %#q", strings.Join(tags, " "))
 		}
 
 		fmt.Fprintf(buf, "\t%s %s%s\n", fieldName, fieldType, tagStr)
@@ -496,24 +548,21 @@ func extractGoType(v any) string {
 	switch t := v.(type) {
 	case string:
 		// Handle full import path like "github.com/google/uuid.UUID"
-		if idx := strings.LastIndex(t, "."); idx > 0 {
-			prefix := t[:idx]
-			typeName := t[idx+1:]
-			// Check if prefix looks like an import path (contains /)
-			if strings.Contains(prefix, "/") {
-				parts := strings.Split(prefix, "/")
-				pkg := parts[len(parts)-1]
-				return pkg + "." + typeName
-			}
+		if prefix, name, ok := strings.CutLast(t, "."); ok && strings.Contains(prefix, "/") {
+			return path.Base(prefix) + "." + name
 		}
 		return t
 	case map[string]any:
 		typeName, _ := t["type"].(string)
 		importPath, _ := t["import"].(string)
 		if importPath != "" && typeName != "" {
-			parts := strings.Split(importPath, "/")
-			pkg := parts[len(parts)-1]
-			return pkg + "." + typeName
+			typeName = path.Base(importPath) + "." + typeName
+		}
+		if t["pointer"] == true {
+			typeName = "*" + typeName
+		}
+		if t["slice"] == true {
+			typeName = "[]" + typeName
 		}
 		return typeName
 	}
@@ -538,10 +587,10 @@ func buildTags(cfg *config.ModelsConfig, tableName string, col *catalog.Column, 
 	}
 
 	if emitDb {
-		tags = append(tags, fmt.Sprintf(`db:"%s"`, col.Name))
+		tags = append(tags, fmt.Sprintf("db:%q", col.Name))
 	}
 	if emitJson {
-		tags = append(tags, fmt.Sprintf(`json:"%s"`, col.Name))
+		tags = append(tags, fmt.Sprintf("json:%q", col.Name))
 	}
 
 	// sqlc column overrides: go_struct_tag
@@ -557,7 +606,7 @@ func buildTags(cfg *config.ModelsConfig, tableName string, col *catalog.Column, 
 	// Custom tags from config
 	for _, ct := range cfg.CustomTags {
 		if col.NotNull && ct.Format != "" {
-			tags = append(tags, fmt.Sprintf(`%s:"%s"`, ct.Name, ct.Format))
+			tags = append(tags, fmt.Sprintf("%s:%q", ct.Name, ct.Format))
 		}
 	}
 
@@ -599,7 +648,8 @@ func toCamelCase(s string) string {
 		if acronym, ok := acronyms[lower]; ok {
 			result.WriteString(acronym)
 		} else {
-			result.WriteString(strings.ToUpper(part[:1]) + part[1:])
+			result.WriteString(strings.ToUpper(part[:1]))
+			result.WriteString(part[1:])
 		}
 	}
 	return result.String()

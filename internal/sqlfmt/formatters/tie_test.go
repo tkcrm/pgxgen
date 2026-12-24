@@ -18,22 +18,22 @@ func TestFormatUnion(t *testing.T) {
 		{
 			name: "normal case1",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.UNION, Value: "UNION"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.ALL, Value: "ALL"}},
+				Token{Options: options, Type: lexer.UNION, Value: "UNION"},
+				Token{Options: options, Type: lexer.ALL, Value: "ALL"},
 			},
 			want: "\nUNION ALL",
 		},
 		{
 			name: "normal case2",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.INTERSECT, Value: "INTERSECT"}},
+				Token{Options: options, Type: lexer.INTERSECT, Value: "INTERSECT"},
 			},
 			want: "\nINTERSECT",
 		},
 		{
 			name: "normal case3",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.EXCEPT, Value: "EXCEPT"}},
+				Token{Options: options, Type: lexer.EXCEPT, Value: "EXCEPT"},
 			},
 			want: "\nEXCEPT",
 		},

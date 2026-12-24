@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"go/format"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 
 	"github.com/gobeam/stringy"
 	"github.com/tkcrm/pgxgen/internal/config"
@@ -47,11 +48,7 @@ func generateConstants(
 	}
 	grouped := make(map[string][]tableEntry)
 
-	tableNames := make([]string, 0, len(schema.Tables))
-	for name := range schema.Tables {
-		tableNames = append(tableNames, name)
-	}
-	sort.Strings(tableNames)
+	tableNames := slices.Sorted(maps.Keys(schema.Tables))
 
 	for _, tableName := range tableNames {
 		tableConfig := schema.Tables[tableName]

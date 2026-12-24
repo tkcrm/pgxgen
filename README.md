@@ -232,6 +232,22 @@ defaults:
   output_dir: internal/store
 ```
 
+### Shared Go models
+
+When a schema defines both `models` and `sqlc`, pgxgen writes the models once.
+Each query package imports them under the alias `models`. Use a separate
+directory for the models. If you omit `models.package_path`, pgxgen infers
+the import path from the nearest `go.mod` above `models.output_dir`.
+
+Shared models follow sqlc's `rename` and `emit_exact_table_names` settings.
+For example, `user_id` becomes `UserID` and `role_ids` becomes `RoleIds`.
+To keep a specific spelling, set it in `sqlc.overrides.rename`.
+
+List handwritten types in `models.custom_types` and reference them by name
+in SQL type or column overrides, for example `go_type: {type: MyCustomType}`.
+Keep their definitions in a separate Go file in the models package.
+If you omit the `models` section, sqlc generates local models as usual.
+
 ### CRUD methods
 
 | Method         | SQL                                | sqlc type                          |
@@ -363,6 +379,19 @@ IDE autocompletion is available via [schemas/pgxgen-schema.json](schemas/pgxgen-
 # yaml-language-server: $schema=https://raw.githubusercontent.com/tkcrm/pgxgen/master/schemas/pgxgen-schema.json
 version: "2"
 ```
+
+## Linting
+
+Install [golangci-lint](https://golangci-lint.run/docs/welcome/install/local/)
+using your preferred method and run `make lint` from the repository root.
+CI installs the latest release and runs the same checks on pull requests
+to `master` and pushes to `master`.
+
+- `make lint-go` runs the `golangci-lint` binary on your `PATH` with
+  [.golangci.yml](.golangci.yml).
+- `make lint-gopls` checks editor diagnostics, including inefficient
+  concatenation in `WriteString`. Go builds gopls from the separate
+  [tools module](dev/tools/go.mod).
 
 ## Releasing
 

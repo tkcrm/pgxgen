@@ -45,13 +45,13 @@ models:
   output_dir: internal/models # Required. Where to write models_gen.go
   output_file_name: models_gen.go # Optional. Default: "models.go"
   package_name: models # Required. Go package name
-  package_path: github.com/org/proj/internal/models # Optional. Full import path
+  package_path: github.com/org/proj/internal/models # Defaults to the import path inferred from the nearest go.mod
   emit_json_tags: true # Optional. Add json struct tags
   emit_db_tags: true # Optional. Add db struct tags
   emit_pointers_for_null: false # Optional. Use *type for nullable (pgx only)
   include_struct_comments: false # Optional. Add // @name comments for Swagger
   sql_package: pgx/v5 # Optional. pgx/v5 | pgx/v4 | database/sql
-  custom_types: [MyType] # Optional. Types defined in models package
+  custom_types: [MyType] # Handwritten model types used in go_type overrides
   skip_tables: [migrations, internal_logs] # Optional. Table/view names to exclude from model generation
   skip_enums: [internal_status] # Optional. Enum names to exclude from model generation
   type_overrides: # Optional. SQL → Go type overrides

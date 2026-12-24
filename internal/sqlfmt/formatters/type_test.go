@@ -18,10 +18,10 @@ func TestFormatType(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.TYPE, Value: "VARCHAR"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.STARTPARENTHESIS, Value: "("}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "10"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}},
+				Token{Options: options, Type: lexer.TYPE, Value: "VARCHAR"},
+				Token{Options: options, Type: lexer.STARTPARENTHESIS, Value: "("},
+				Token{Options: options, Type: lexer.IDENT, Value: "10"},
+				Token{Options: options, Type: lexer.ENDPARENTHESIS, Value: ")"},
 			},
 			want: "VARCHAR ( 10 )",
 		},

@@ -18,10 +18,10 @@ func TestFormatSet(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.SET, Value: "SET"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "something1"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "="}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "$1"}},
+				Token{Options: options, Type: lexer.SET, Value: "SET"},
+				Token{Options: options, Type: lexer.IDENT, Value: "something1"},
+				Token{Options: options, Type: lexer.IDENT, Value: "="},
+				Token{Options: options, Type: lexer.IDENT, Value: "$1"},
 			},
 			want: "\nSET\n  something1 = $1",
 		},
