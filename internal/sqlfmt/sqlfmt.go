@@ -41,6 +41,11 @@ func Format(sql string, options *formatters.Options) (string, error) {
 	// Format parsed tokens into prettified and uniformly formatted SQL string
 	var buf bytes.Buffer
 	for i, tokenParsed := range tokensParsed {
+		// Top-level comments have their own segments. A preceding line
+		// comment must not absorb another comment or a sqlc annotation.
+		if token, ok := tokenParsed.(*formatters.Token); ok && token.Type == lexer.COMMENT && i > 0 {
+			buf.WriteString(options.Newline)
+		}
 		if err := tokenParsed.Format(&buf, tokensParsed, i); err != nil {
 			return "", err
 		}
@@ -72,32 +77,37 @@ func FormatFile(src []byte, options *formatters.Options) ([]byte, error) {
 	}
 
 	content := string(src)
-	tokens, separators, err := lexer.TokenizeFile(content, options.Dialect)
+	tokens, ends, err := lexer.TokenizeFile(content, options.Dialect)
 	if err != nil || len(tokens) == 1 {
 		return src, nil //nolint:nilerr // Preserve the original bytes when statement boundaries are ambiguous.
 	}
 
 	var buf bytes.Buffer
-	start := 0
-	for _, end := range append(separators, len(content)) {
+	// Each semicolon token has a byte offset. Use EOF for the final span.
+	ends = append(ends, len(content))
+	start, firstToken := 0, 0
+	for i, token := range tokens {
+		if token.Type != lexer.SEMICOLON && token.Type != lexer.EOF {
+			continue
+		}
+		end := ends[0]
+		ends = ends[1:]
 		stmt := strings.TrimSpace(content[start:end])
-		start = end + 1
+		span := tokens[firstToken:i]
+		start, firstToken = end+1, i+1
 		if stmt == "" {
 			continue
 		}
 		if buf.Len() != 0 {
 			buf.WriteString("\n\n")
 		}
-		if isCommentOnly(stmt) {
-			buf.WriteString(stmt)
-			continue
+		if !isCommentOnly(span) {
+			// Preserve unsupported syntax such as a PL/pgSQL block.
+			if formatted, err := Format(stmt, options); err == nil {
+				stmt = formatted
+			}
 		}
-		formatted, err := Format(stmt, options)
-		if err != nil {
-			// Unsupported syntax such as a PL/pgSQL block.
-			formatted = stmt
-		}
-		buf.WriteString(formatted)
+		buf.WriteString(stmt)
 		if end < len(content) {
 			buf.WriteByte(';')
 		}
@@ -112,44 +122,11 @@ func FormatFile(src []byte, options *formatters.Options) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// isCommentOnly checks if the string contains only comments (no SQL statements).
-func isCommentOnly(s string) bool {
-	inBlock := false
-	lines := strings.SplitSeq(s, "\n")
-	for line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-
-		// Inside a block comment — check for closing
-		if inBlock {
-			if strings.Contains(trimmed, "*/") {
-				inBlock = false
-			}
-			continue
-		}
-
-		// Single-line comments
-		if strings.HasPrefix(trimmed, "--") || strings.HasPrefix(trimmed, "//") {
-			continue
-		}
-
-		// Block comment start
-		if strings.HasPrefix(trimmed, "/*") {
-			if !strings.Contains(trimmed, "*/") {
-				inBlock = true
-				continue
-			}
-			// Block comment on single line — check if there's content after */
-			afterClose := trimmed[strings.Index(trimmed, "*/")+2:]
-			if strings.TrimSpace(afterClose) == "" {
-				continue
-			}
+func isCommentOnly(tokens []lexer.Token) bool {
+	for _, token := range tokens {
+		if token.Type != lexer.COMMENT && token.Type != lexer.EOF {
 			return false
 		}
-
-		return false
 	}
 	return true
 }

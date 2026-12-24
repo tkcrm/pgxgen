@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/formatters"
+	"github.com/tkcrm/pgxgen/internal/sqlfmt/lexer"
 )
 
 func TestFormatSingleStatementWithDashComment(t *testing.T) {
@@ -369,6 +370,8 @@ func TestIsCommentOnly(t *testing.T) {
 		{"single line slash comment", "// comment", true},
 		{"block comment single line", "/* comment */", true},
 		{"block comment multi line", "/*\n * line 1\n * line 2\n */", true},
+		{"sql after multiline close", "/* doc\n */ SELECT 1", false},
+		{"multiple adjacent comments", "/* one */ /* two */ -- three", true},
 		{"not a comment", "SELECT * FROM users", false},
 		{"mixed comment and sql", "-- comment\nSELECT 1", false},
 		{"empty string", "", true},
@@ -378,7 +381,11 @@ func TestIsCommentOnly(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := isCommentOnly(tt.s)
+			tokens, err := lexer.Tokenize(tt.s, lexer.DialectPostgreSQL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := isCommentOnly(tokens)
 			if got != tt.want {
 				t.Errorf("isCommentOnly(%q) = %v, want %v", tt.s, got, tt.want)
 			}
