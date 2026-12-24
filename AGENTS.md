@@ -129,8 +129,8 @@ with the pgxgen skill. Keep them readable outside the repository. Update
 - Use `PrepareResult` for every generated file, including sqlc output.
   Call `WriteResultsContext` once after all requested stages succeed so a
   write failure or cancellation can roll back earlier replacements. A dry
-  run previews file actions and skips sqlc. Run real generation in a scratch
-  module to verify query compilation.
+  run uses the read-only worker from `check` and the same ownership rules
+  as generation. Compare previews with real generation in a scratch module.
 - pgxgen runs its embedded `github.com/sqlc-dev/sqlc/pkg/cli` in a child
   process so sqlc errors cannot skip cleanup. A standalone installation is
   unnecessary. Set `sqlc.keep_generated_config: true` to inspect the snapshot

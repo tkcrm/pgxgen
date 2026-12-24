@@ -260,24 +260,51 @@ CREATE TABLE shop.orders (
 	assert.Contains(t, shopSQL, "-- name: GetShopOrder :one")
 }
 
-// TestGenerate_DryRunSkipsWritesAndSqlc verifies that dry-run touches
-// nothing on disk and does not invoke sqlc (which has no preview mode).
-func TestGenerate_DryRunSkipsWritesAndSqlc(t *testing.T) {
-	tmp, configPath := setupTestProject(t)
+func TestDryRunMatchesGeneration(t *testing.T) {
+	root, path := setupTestProject(t)
 	cfg := newTestConfig(true)
+	s := &cfg.Schemas[0]
+	s.Models = &config.ModelsConfig{OutputDir: "internal/domain", PackageName: "domain", SqlPackage: "database/sql"}
+	s.Sqlc.KeepGeneratedConfig = true
+	s.Defaults.Crud.AutoClean = true
+	o := NewOrchestrator(logger.New(), cfg, path)
 
-	cfg.Schemas[0].Models = &config.ModelsConfig{OutputDir: "internal/domain", PackageName: "domain"}
-	orch := NewOrchestrator(logger.New(), cfg, configPath)
-	results, err := orch.Generate(t.Context(), GenerateOpts{DryRun: true})
+	// A full preview needs the same module import as generation.
+	_, err := o.Generate(t.Context(), GenerateOpts{DryRun: true})
+	require.ErrorContains(t, err, "go.mod")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.org/demo\n"), 0o600))
+	preview := previewAndGenerate(t, root, o)
+	files := projectTree(t, root)
+	require.Contains(t, files[usersGo], "example.org/demo/internal/domain")
+	require.Contains(t, files["internal/domain/models.go"], "type User struct")
+	require.Contains(t, files, ".pgxgen/"+manifestName(o.configName))
+	for _, r := range preview {
+		require.Equal(t, ActionCreate, r.Action, r.Path)
+	}
+	delete(s.Tables["users"].Crud.Methods, "get")
+	previewAndGenerate(t, root, o)
+	for _, r := range previewAndGenerate(t, root, o) {
+		require.Equal(t, ActionUnchanged, r.Action, r.Path)
+	}
+}
+
+func previewAndGenerate(t *testing.T, root string, o *Orchestrator) []GenerationResult {
+	t.Helper()
+	untouched := unchangedProject(t, root)
+	preview, err := o.Generate(t.Context(), GenerateOpts{DryRun: true})
 	require.NoError(t, err)
-	require.Len(t, results, 2)
-	require.Equal(t, ActionCreate, results[0].Action)
-	require.Equal(t, ActionCreate, results[1].Action)
-	require.Contains(t, string(results[1].Content), "type User struct")
-
-	assert.NoDirExists(t, filepath.Join(tmp, "sql", "queries"), "dry-run must not write CRUD files")
-	assert.NoDirExists(t, filepath.Join(tmp, "internal"), "dry-run must not invoke sqlc")
-	assert.NoDirExists(t, filepath.Join(tmp, ".pgxgen"), "dry-run must not write sqlc.yaml")
+	untouched()
+	actual, err := o.Generate(t.Context(), GenerateOpts{})
+	require.NoError(t, err)
+	require.NotEmpty(t, actual)
+	require.Len(t, preview, len(actual))
+	for i, r := range actual {
+		require.Equal(t, r.Path, preview[i].Path)
+		require.Equal(t, r.Action, preview[i].Action, r.Path)
+		require.Equal(t, r.Content, preview[i].Content, r.Path)
+		require.Equal(t, r.Existing, preview[i].Existing, r.Path)
+	}
+	return preview
 }
 
 // TestGenerate_CrudOnlyTargetSkipsSqlc verifies the crud-only target

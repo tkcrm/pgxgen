@@ -43,7 +43,7 @@ func (g *Generator) RunContext(ctx context.Context, schema *config.SchemaConfig)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	prepared, err := Prepare(g.configDir, schema, false)
+	prepared, err := Prepare(g.configDir, schema)
 	if err != nil {
 		return err
 	}

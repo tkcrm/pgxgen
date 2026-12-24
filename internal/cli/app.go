@@ -79,18 +79,13 @@ func runGenerate(ctx context.Context, cmd *cli.Command, l logger.Logger, targets
 		return err
 	}
 
-	dryRun := cmd.Bool("dry-run")
-	debug := cmd.Bool("debug")
-	// Every writing stage must be able to roll back an interrupted publication.
-	if !dryRun {
-		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
-		defer stop()
-	}
+	// Both previews and writes must wait for sqlc workspace cleanup on Ctrl+C.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
 	orch := codegen.NewOrchestrator(l, cfg, configPath)
 	_, err = orch.Generate(ctx, codegen.GenerateOpts{
-		DryRun:  dryRun,
-		Debug:   debug,
+		DryRun:  cmd.Bool("dry-run"),
+		Debug:   cmd.Bool("debug"),
 		Targets: targets,
 	})
 	return err
@@ -165,7 +160,7 @@ func newCheckCmd(l logger.Logger) *cli.Command {
 func newGenerateCmd(l logger.Logger) *cli.Command {
 	dryRunFlag := &cli.BoolFlag{
 		Name:  "dry-run",
-		Usage: "Preview changes without writing files",
+		Usage: "Preview changes without writing project files (full generation runs sqlc)",
 	}
 	debugFlag := &cli.BoolFlag{
 		Name:  "debug",

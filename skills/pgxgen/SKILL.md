@@ -62,7 +62,7 @@ pgxgen generates CRUD SQL, Go models, and sqlc query code from a single `pgxgen.
 
 1. Read `references/cli.md` for all commands, flags, and usage
 2. Use `pgxgen generate` to run all configured generators
-3. `generate --dry-run` previews pgxgen writes and skips sqlc. Use `--debug` for timing
+3. `generate --dry-run` previews all changes, including compiled sqlc output. Use `check` to fail on drift
 4. `pgxgen schema <path>` outputs PostgreSQL or SQLite DDL without a config
 5. `pgxgen fmt <path>` formats SQL files with confirmation prompt (standalone, no config needed)
 

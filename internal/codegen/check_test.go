@@ -14,7 +14,7 @@ import (
 
 // Include the timestamps of every directory. Creating a file inside the
 // project and removing it before returning would still change its parent.
-func checkReadOnly(t *testing.T, root string, o *Orchestrator) ([]Drift, error) {
+func unchangedProject(t *testing.T, root string) func() {
 	t.Helper()
 	before := projectTree(t, root)
 	times := make(map[string]time.Time, len(before))
@@ -23,13 +23,22 @@ func checkReadOnly(t *testing.T, root string, o *Orchestrator) ([]Drift, error) 
 		require.NoError(t, err)
 		times[name] = info.ModTime()
 	}
-	changes, err := o.Check(t.Context())
-	require.Equal(t, before, projectTree(t, root))
-	for name, want := range times {
-		info, statErr := os.Stat(filepath.Join(root, name))
-		require.NoError(t, statErr)
-		require.Equal(t, want, info.ModTime(), name)
+	return func() {
+		t.Helper()
+		require.Equal(t, before, projectTree(t, root))
+		for name, want := range times {
+			info, statErr := os.Stat(filepath.Join(root, name))
+			require.NoError(t, statErr)
+			require.Equal(t, want, info.ModTime(), name)
+		}
 	}
+}
+
+func checkReadOnly(t *testing.T, root string, o *Orchestrator) ([]Drift, error) {
+	t.Helper()
+	untouched := unchangedProject(t, root)
+	changes, err := o.Check(t.Context())
+	untouched()
 	return changes, err
 }
 
@@ -51,6 +60,11 @@ func TestCheckManagedProject(t *testing.T) {
 	require.Equal(t, []Drift{{usersGo, "modified"}, {usersSQL, "modified"}}, changes)
 	_, err = o.Generate(t.Context(), GenerateOpts{})
 	require.ErrorContains(t, err, "refusing to change modified")
+	untouched := unchangedProject(t, root)
+	results, err := o.Generate(t.Context(), GenerateOpts{DryRun: true})
+	require.ErrorContains(t, err, "refusing to change modified")
+	require.Empty(t, results)
+	untouched()
 
 	delete(s.Tables["users"].Crud.Methods, "delete")
 	changes, err = checkReadOnly(t, root, o)
@@ -93,6 +107,11 @@ func TestCheckReadOnly(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, filepath.Dir(usersSQL), "bad.sql"), []byte("-- name: Bad :many\nSELECT * FROM missing;"), 0o600))
 	changes, err = checkReadOnly(t, root, o)
 	require.ErrorContains(t, err, "run sqlc")
+	untouched := unchangedProject(t, root)
+	results, err := o.Generate(t.Context(), GenerateOpts{DryRun: true})
+	require.ErrorContains(t, err, "run sqlc")
+	require.Empty(t, results)
+	untouched()
 	require.Empty(t, changes)
 }
 

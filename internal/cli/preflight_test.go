@@ -210,11 +210,13 @@ schemas:
 		require.NoError(t, runProject(t, path, "generate"))
 		require.FileExists(t, filepath.Join(dir, "store", "posts_gen.sql.go"))
 	})
-	t.Run("shared models module required only for full generation", func(t *testing.T) {
+	t.Run("shared models module required for generation and full preview", func(t *testing.T) {
 		path := writeFilterProject(t, fmt.Sprintf(cfg, "first")+`    models: {output_dir: models, package_name: models}
 `)
-		require.NoError(t, runProject(t, path, "generate --dry-run"))
-		require.ErrorContains(t, runProject(t, path, "generate"), "models.package_path")
+		require.NoError(t, runProject(t, path, "generate models --dry-run"))
+		for _, command := range []string{"generate --dry-run", "generate"} {
+			require.ErrorContains(t, runProject(t, path, command), "models.package_path")
+		}
 		require.NoDirExists(t, filepath.Join(filepath.Dir(path), "first"))
 	})
 }

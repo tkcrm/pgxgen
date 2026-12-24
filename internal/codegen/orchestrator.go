@@ -16,10 +16,11 @@ import (
 
 // GenerateOpts controls what to generate.
 type GenerateOpts struct {
-	checking bool // Check only. Compare edits without authorizing writes.
-	DryRun   bool
-	Debug    bool
-	Targets  []string // crud, models, constants, sqlc, all (empty = all)
+	checking   bool // Check and explain can inspect edited outputs without authorizing writes.
+	routesOnly bool // Explain shared models without compiling query packages.
+	DryRun     bool
+	Debug      bool
+	Targets    []string // crud, models, constants, sqlc, all (empty = all)
 }
 
 // Orchestrator runs all generators in correct order.
@@ -55,7 +56,12 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 		return nil, err
 	}
 
-	results, err := o.render(ctx, plan)
+	render := o.render
+	if opts.DryRun {
+		// Isolate the worker like check, but keep generation's ownership checks.
+		render = o.renderReadOnly
+	}
+	results, err := render(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -118,12 +124,6 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan) ([]Gene
 				if err := compare(step.stage, pkg.Schemas, pkg.Path, data); err != nil {
 					return nil, err
 				}
-			}
-			continue
-		}
-		if step.stage == "sqlc" && plan.dryRun {
-			if err := cleanup.preview(ctx, in, queries); err != nil {
-				return nil, err
 			}
 			continue
 		}
@@ -202,7 +202,11 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan) ([]Gene
 	if err := plan.checkGeneratedDeclarations(ctx, results, cleanup); err != nil {
 		return nil, err
 	}
-	return cleanup.finish(results, plan.dryRun)
+	if cleanup.opts.routesOnly {
+		// Explain has no compiled sqlc outputs to record in the manifest.
+		return results, nil
+	}
+	return cleanup.finish(results)
 }
 
 func (in *schemaInput) renderQuery(q queryInput, names naming.Scope) ([]byte, error) {

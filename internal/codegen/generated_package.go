@@ -36,9 +36,9 @@ func (p *generationPlan) checkGeneratedDeclarations(ctx context.Context, results
 	for _, file := range cleanup.pending {
 		replaced[file.dest] = true
 	}
-	// A full preview skips sqlc. Its old types can disappear or change
-	// name on the next run. Only skip files in active query packages.
-	if p.dryRun {
+	// Explain can inspect shared models without running sqlc. Ignore old
+	// declarations from files reserved by the uncompiled packages.
+	if cleanup.opts.routesOnly {
 		for _, input := range p.inputs {
 			if input.sqlc == nil {
 				continue

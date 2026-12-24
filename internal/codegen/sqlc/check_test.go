@@ -29,7 +29,7 @@ func TestCheckSQLCWorkspace(t *testing.T) {
 	root, s := sqlcProject(t, "id")
 	s.Sqlc.KeepGeneratedConfig = true
 	g := NewGenerator(logger.New(), root)
-	prepared, err := Prepare(root, s, false)
+	prepared, err := Prepare(root, s)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -53,7 +53,7 @@ func TestCheckSQLCWorkspace(t *testing.T) {
 func TestCheckRejectsProjectTemp(t *testing.T) {
 	root, s := sqlcProject(t, "id")
 	g := NewGenerator(logger.New(), root)
-	prepared, err := Prepare(root, s, false)
+	prepared, err := Prepare(root, s)
 	require.NoError(t, err)
 	before, err := os.Stat(root)
 	require.NoError(t, err)

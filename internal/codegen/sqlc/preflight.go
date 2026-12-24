@@ -24,8 +24,8 @@ type PreparedConfig struct {
 }
 
 // Prepare checks package grouping and resolves imports for a full run.
-func Prepare(configDir string, s *config.SchemaConfig, dryRun bool) (*PreparedConfig, error) {
-	prepared, err := PrepareTables(configDir, s, s.ResolvedTables(), dryRun, nil, nil)
+func Prepare(configDir string, s *config.SchemaConfig) (*PreparedConfig, error) {
+	prepared, err := PrepareTables(configDir, s, s.ResolvedTables(), false, nil, nil)
 	if err != nil || len(prepared.cfg.SQL) == 0 {
 		return prepared, err
 	}
@@ -38,8 +38,8 @@ func Prepare(configDir string, s *config.SchemaConfig, dryRun bool) (*PreparedCo
 }
 
 // PrepareTables uses the same table settings and ordered migrations as the catalog.
-// A preview groups packages without resolving module imports.
-func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.TableSettings, dryRun bool, planned QueryOverlay, migrations []string) (*PreparedConfig, error) {
+// Explain can inspect routes without resolving module imports.
+func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.TableSettings, routesOnly bool, planned QueryOverlay, migrations []string) (*PreparedConfig, error) {
 	dir, err := filepath.Abs(configDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve config directory: %w", err)
@@ -48,7 +48,7 @@ func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.Tab
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := buildConfig(dir, s, routes, dryRun)
+	cfg, err := buildConfig(dir, s, routes, routesOnly)
 	if err != nil {
 		return nil, err
 	}

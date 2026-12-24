@@ -144,9 +144,12 @@ built-in update template requires at least one column after `skip_columns`.
 Validation checks the shared model import path without compiling queries.
 For sqlc projects, keep `*`, `?` and `[` out of the absolute configuration
 directory path. They can cause a glob to select SQL from a different project.
-A dry run shows planned file actions and skips model import resolution and
-sqlc, which needs query files on disk. Use `--debug` for timing. The same
-flags work on the generation subcommands.
+
+Use `--dry-run` to preview the selected stages without changing the project.
+A full preview resolves model imports and compiles queries with sqlc in the
+same temporary workspace as `check`. It skips diagnostic snapshots. Planned
+changes alone exit successfully. Use `check` to fail CI on drift.
+Use `--debug` for timing.
 
 | Command | Result |
 | --- | --- |
@@ -165,9 +168,9 @@ For full generation, sqlc compiles the new queries together with handwritten
 SQL in a private workspace. pgxgen waits for every schema to succeed before
 publishing any generated SQL or Go files. Unchanged files keep their timestamps.
 
-With `defaults.crud.auto_clean: true`, `generate --dry-run` lists obsolete
-tracked files with `---`. It estimates sqlc filenames from annotations,
-skips compilation and leaves the project and ownership history unchanged.
+With `defaults.crud.auto_clean: true`, the preview includes changes to the
+ownership manifest and marks obsolete tracked files with `---`. It enforces
+the same protections against overwriting edited files as generation.
 The first successful run records outputs without deleting legacy files.
 Back up existing projects and move only known generated outputs aside
 before enabling cleanup. Even identical untracked files at output paths

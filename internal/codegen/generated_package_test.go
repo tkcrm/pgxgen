@@ -29,11 +29,13 @@ func TestGeneratedPackageDeclarations(t *testing.T) {
 				return
 			}
 			before := projectTree(t, root)
-			_, err := o.Generate(t.Context(), GenerateOpts{})
-			require.ErrorContains(t, err, tc.conflict)
-			require.ErrorContains(t, err, "constants_gen.go")
-			require.ErrorContains(t, err, "models.go")
-			require.Equal(t, before, projectTree(t, root))
+			for _, dry := range []bool{true, false} {
+				_, err := o.Generate(t.Context(), GenerateOpts{DryRun: dry})
+				require.ErrorContains(t, err, tc.conflict)
+				require.ErrorContains(t, err, "constants_gen.go")
+				require.ErrorContains(t, err, "models.go")
+				require.Equal(t, before, projectTree(t, root))
+			}
 		})
 	}
 	t.Run("separate packages", func(t *testing.T) {
@@ -48,6 +50,22 @@ func TestGeneratedPackageDeclarations(t *testing.T) {
 		require.Contains(t, tree["models/models.go"], "type ColumnName struct")
 		require.Contains(t, tree["names/constants_gen.go"], "type ColumnName string")
 	})
+}
+
+func TestExplainSharedModelDeclarations(t *testing.T) {
+	root, _, o := queryProject(t, `    models: {output_dir: domain, package_name: domain, sql_package: database/sql}
+    defaults: {output_dir: domain, constants: {include_column_names: true}}
+    tables: {column_names: {}}
+`)
+	require.NoError(t, os.Remove(filepath.Join(root, "go.mod")))
+	ddl := "CREATE TABLE column_names(id INTEGER PRIMARY KEY);"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "sql", "migrations", "001_init.sql"), []byte(ddl), 0o600))
+	untouched := unchangedProject(t, root)
+	_, err := o.Explain(t.Context(), "main.column_names")
+	require.ErrorContains(t, err, "ColumnName")
+	require.ErrorContains(t, err, "constants_gen.go")
+	require.ErrorContains(t, err, "models.go")
+	untouched()
 }
 
 func TestQueryOutputRootPackage(t *testing.T) {

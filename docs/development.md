@@ -72,8 +72,10 @@ only while its configuration and input files stay unchanged.
 - `PrepareResult` compares each proposed file with the existing output.
   Cleanup adds obsolete files and the new ownership manifest to the
   resulting changes.
-- A dry run skips sqlc and module import resolution. With cleanup enabled it
-  estimates sqlc filenames from the query annotations.
+- `generate --dry-run` and `check` share `renderReadOnly`, which runs sqlc
+  outside the project and suppresses diagnostic snapshots. Preview enforces
+  generation's ownership rules. Only `check` reports edited tracked files
+  as drift.
 - A full render runs the embedded sqlc worker once per schema with active
   packages. Its private workspace is temporary. An explicitly requested
   `keep_generated_config` snapshot remains available for debugging.

@@ -253,7 +253,7 @@ func TestSharedPackageWorkerInvocations(t *testing.T) {
 		calls++
 		return invoke(ctx, path)
 	}
-	prepared, err := Prepare(root, schema, false)
+	prepared, err := Prepare(root, schema)
 	require.NoError(t, err)
 	require.Len(t, prepared.cfg.SQL, 1)
 	require.Len(t, prepared.cfg.SQL[0].Queries, 2)

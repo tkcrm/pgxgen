@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -168,23 +169,26 @@ func TestGenerationPlan(t *testing.T) {
 func TestSharedPackageInvocationCount(t *testing.T) {
 	root, path := planRoot(t)
 	o := NewOrchestrator(logger.New(), planProject(t, true, false), path)
-	calls := 0
+	projectCalls := 0
 	render := o.renderSQLC
 	o.renderSQLC = func(ctx context.Context, cfg *sqlcgen.PreparedConfig, overlay sqlcgen.QueryOverlay) ([]sqlcgen.File, error) {
-		calls++
+		projectCalls++
 		require.Len(t, cfg.Outputs(root), 1)
 		require.Len(t, overlay, 3)
 		return render(ctx, cfg, overlay)
 	}
 	before := projectTree(t, root)
 	require.NoError(t, o.ValidateContext(t.Context()))
-	_, err := o.Generate(t.Context(), GenerateOpts{DryRun: true})
+	preview, err := o.Generate(t.Context(), GenerateOpts{DryRun: true})
 	require.NoError(t, err)
-	require.Zero(t, calls)
+	require.Zero(t, projectCalls, "preview must use the read-only worker")
+	require.True(t, slices.ContainsFunc(preview, func(r GenerationResult) bool {
+		return r.Path == filepath.Join(root, "store", "querier.go") && strings.Contains(string(r.Content), "GetUser(")
+	}))
 	require.Equal(t, before, projectTree(t, root))
 	_, err = o.Generate(t.Context(), GenerateOpts{})
 	require.NoError(t, err)
-	require.Equal(t, 1, calls)
+	require.Equal(t, 1, projectCalls)
 	files := projectTree(t, root)
 	for _, marker := range []string{"LookupOrder(", "GetUser(", "OrderCount(", "example.org/demo/models"} {
 		require.Contains(t, files["store/querier.go"], marker)
