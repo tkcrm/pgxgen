@@ -248,10 +248,25 @@ models:
   type_overrides:
     - sql_type: timestamptz
       go_type: time.Time
+    - sql_type: numeric
+      go_type: decimal.Decimal
+      import: github.com/shopspring/decimal
 ```
 
-Model overrides match the SQL type regardless of nullability. Use sqlc
-overrides for separate nullable mappings or third-party imports.
+Model overrides match the SQL type regardless of nullability. For a local
+type such as `CustomerID`, omit `import`. For an external type, set `import`
+to its package path. The qualifier in `go_type` sets the local package name.
+For example, `go_type: '[]*money.Decimal'` with the import above uses
+`money` as the alias. With an unqualified type, pgxgen infers a package
+name from the import path.
+
+Only types used by generated fields and nullable enums contribute imports.
+Use the same qualifier for every use of one package, and distinct qualifiers
+for different packages. Set `package` inside a sqlc `go_type` mapping to
+choose its qualifier, for example
+`go_type: {import: github.com/shopspring/decimal, package: money, type: Decimal, pointer: true}`.
+Use sqlc overrides for separate nullable mappings or to apply the same type
+to generated queries.
 
 ### In sqlc overrides
 
