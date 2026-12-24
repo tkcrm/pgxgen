@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -33,13 +32,13 @@ func (p *mysqlParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 	}
 
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, _, err := ReadMigration(file, "mysql")
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", file, err)
+			return nil, err
 		}
 
 		parser := tidbparser.New()
-		stmts, _, err := parser.Parse(string(data), "", "")
+		stmts, _, err := parser.Parse(data, "", "")
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", file, err)
 		}

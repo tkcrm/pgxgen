@@ -79,11 +79,15 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 		}()
 	}
 
+	workspace := stage
+	if workspace == nil {
+		workspace = &sqlcStage{}
+	}
+	defer func() { result = errors.Join(result, workspace.cleanup()) }()
 	if stage != nil {
 		if err := stage.init(pgxgenDir, cfg); err != nil {
 			return err
 		}
-		defer func() { result = errors.Join(result, stage.cleanup()) }()
 	}
 	if err := resolveQueries(ctx, pgxgenDir, cfg.SQL, queries, stage); err != nil {
 		return err
@@ -95,6 +99,9 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 	if stage != nil {
 		active = stage.config
 	}
+	if err := workspace.prepareSchema(ctx, pgxgenDir, &active); err != nil {
+		return err
+	}
 	data, err := yaml.Marshal(active)
 	if err != nil {
 		return fmt.Errorf("marshal sqlc config: %w", err)
@@ -105,7 +112,7 @@ func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries Q
 	}
 	defer func() { result = errors.Join(result, path.Remove()) }()
 	if schema.Sqlc != nil && schema.Sqlc.KeepGeneratedConfig {
-		if stage != nil {
+		if workspace.root.Path != "" {
 			data, err = yaml.Marshal(cfg)
 			if err != nil {
 				return fmt.Errorf("marshal sqlc snapshot: %w", err)
