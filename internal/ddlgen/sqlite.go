@@ -104,6 +104,9 @@ func (g *sqliteGenerator) columnLine(col *catalog.Column, table *catalog.Table) 
 	// Inline PRIMARY KEY for single-column PK
 	if col.IsPrimary && table.PrimaryKey != nil && len(table.PrimaryKey.Columns) == 1 {
 		parts = append(parts, "PRIMARY KEY")
+		if col.AutoIncrement {
+			parts = append(parts, "AUTOINCREMENT")
+		}
 	}
 
 	if col.Default != "" {

@@ -55,6 +55,8 @@ type Column struct {
 	IsUnsigned bool
 	Default    string // raw SQL expression, e.g. "uuid_generate_v4()", "CURRENT_TIMESTAMP"
 	IsPrimary  bool
+
+	AutoIncrement bool // Explicit AUTOINCREMENT, separate from implicit rowid assignment.
 }
 
 // PrimaryKey represents a PRIMARY KEY constraint.
