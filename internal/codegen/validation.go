@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/go-playground/validator/v10"
+	"github.com/tkcrm/pgxgen/internal/codegen/constants"
 	"github.com/tkcrm/pgxgen/internal/codegen/crud"
 	"github.com/tkcrm/pgxgen/internal/codegen/naming"
-	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	sqlcgen "github.com/tkcrm/pgxgen/internal/codegen/sqlc"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/engine"
@@ -27,18 +27,20 @@ type schemaInput struct {
 	schema      *config.SchemaConfig
 	catalog     *catalog.Catalog
 	files       int
+	modelPath   string
+	queryScopes map[string]naming.Scope
 	crudPaths   map[string]string
 	customPaths []string
 	sqlc        *sqlcgen.PreparedConfig
 }
 
-// Validate checks every configured stage without rendering or writing files.
+// Validate checks every configured stage without writing files.
 func (o *Orchestrator) Validate() error {
-	inputs, err := o.prepare(GenerateOpts{})
+	plan, err := o.prepare(GenerateOpts{})
 	if err != nil {
 		return err
 	}
-	for _, in := range inputs {
+	for _, in := range plan.inputs {
 		o.logger.Infof("schema %q: valid (%d tables, %d SQL files)", in.schema.Name, len(in.schema.Tables), in.files)
 	}
 	return nil
@@ -46,7 +48,7 @@ func (o *Orchestrator) Validate() error {
 
 // prepare uses the merged config and parses each catalog once, before any
 // generator can write an earlier schema's output.
-func (o *Orchestrator) prepare(opts GenerateOpts) ([]*schemaInput, error) {
+func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
 	if err := o.cfg.ValidateWriteFilters(); err != nil {
 		return nil, err
 	}
@@ -59,6 +61,8 @@ func (o *Orchestrator) prepare(opts GenerateOpts) ([]*schemaInput, error) {
 		return name
 	})
 
+	outputs := newOutputRegistry()
+	var constGen constants.Generator
 	planned := make(map[string]bool)
 	inputs := make([]*schemaInput, 0, len(o.cfg.Schemas))
 	for i := range o.cfg.Schemas {
@@ -95,12 +99,32 @@ func (o *Orchestrator) prepare(opts GenerateOpts) ([]*schemaInput, error) {
 		if err := o.validateSchema(input, check, opts); err != nil {
 			return nil, fmt.Errorf("schema %q: %w", s.Name, err)
 		}
-		for _, path := range append(slices.Sorted(maps.Values(input.crudPaths)), input.customPaths...) {
-			abs, err := outputpath.Resolve("", path)
-			if err != nil {
-				return nil, fmt.Errorf("schema %q: resolve query output %q: %w", s.Name, path, err)
+		origin := fmt.Sprintf("schema %q (schemas[%d])", s.Name, i)
+		if err := outputs.queries(input, origin, planned); err != nil {
+			return nil, err
+		}
+		if m := selected.Models; m != nil {
+			dir := o.resolvePath(m.OutputDir)
+			if o.shouldRun("models", opts) {
+				input.modelPath = filepath.Join(dir, m.GetOutputFileName())
+				dest, err := outputs.file(input.modelPath, origin+" models")
+				if err != nil {
+					return nil, err
+				}
+				if filepath.Dir(dest) != dir {
+					if err := outputs.goPackage(filepath.Dir(dest), origin+" models", m.PackageName, false); err != nil {
+						return nil, err
+					}
+				}
 			}
-			planned[abs], planned[filepath.Dir(abs)] = true, true
+			if err := outputs.goPackage(dir, origin+" models", m.PackageName, false); err != nil {
+				return nil, err
+			}
+		}
+		if o.shouldRun("constants", opts) {
+			if err := constGen.AddSchema(o.configDir, s, input.catalog); err != nil {
+				return nil, fmt.Errorf("generate constants for schema %s: %w", s.Name, err)
+			}
 		}
 		if selected.Sqlc != nil {
 			checked := make(map[string]bool)
@@ -118,10 +142,25 @@ func (o *Orchestrator) prepare(opts GenerateOpts) ([]*schemaInput, error) {
 			if err != nil {
 				return nil, fmt.Errorf("schema %q: sqlc: %w", s.Name, err)
 			}
+			if err := outputs.sqlcPackages(input, o.configDir, origin+" sqlc"); err != nil {
+				return nil, err
+			}
 		}
 		inputs = append(inputs, input)
 	}
-	return inputs, nil
+	files, err := constGen.FilesForPackages(outputs.packages)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		if _, err := outputs.file(file.Path, "constants for schemas ["+file.Schemas+"]"); err != nil {
+			return nil, err
+		}
+	}
+	if err := outputs.checkSQLCQueries(); err != nil {
+		return nil, err
+	}
+	return &generationPlan{inputs: inputs, constants: files}, nil
 }
 
 func (o *Orchestrator) validateSchema(in *schemaInput, check *validator.Validate, opts GenerateOpts) error {

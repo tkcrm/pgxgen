@@ -8,10 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/tkcrm/pgxgen/internal/codegen/constants"
 	"github.com/tkcrm/pgxgen/internal/codegen/crud"
 	"github.com/tkcrm/pgxgen/internal/codegen/models"
-	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	sqlcgen "github.com/tkcrm/pgxgen/internal/codegen/sqlc"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/engine"
@@ -48,16 +46,13 @@ func (o *Orchestrator) shouldRun(target string, opts GenerateOpts) bool {
 
 // Generate runs all configured generators.
 func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]GenerationResult, error) {
-	inputs, err := o.prepare(opts)
+	plan, err := o.prepare(opts)
 	if err != nil {
 		return nil, err
 	}
 
 	var allResults []GenerationResult
-	var constGen constants.Generator
-	queries := make(queryDirs)
-
-	for _, input := range inputs {
+	for _, input := range plan.inputs {
 		schema, cat := *input.schema, input.catalog
 		start := time.Now()
 		o.logger.Infof("generating for schema %q (engine: %s)", schema.Name, schema.Engine)
@@ -72,7 +67,7 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 		// 1. Generate CRUD SQL
 		if o.shouldRun("crud", opts) && cat != nil {
 			stepStart := time.Now()
-			results, err := o.generateCrud(input, queries)
+			results, err := o.generateCrud(input)
 			if err != nil {
 				return nil, fmt.Errorf("generate crud for schema %s: %w", schema.Name, err)
 			}
@@ -83,7 +78,7 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 		// 1b. Generate custom queries
 		if o.shouldRun("crud", opts) && len(schema.CustomQueries) > 0 {
 			stepStart := time.Now()
-			results, err := o.generateCustomQueries(input, queries)
+			results, err := o.generateCustomQueries(input)
 			if err != nil {
 				return nil, fmt.Errorf("generate custom queries for schema %s: %w", schema.Name, err)
 			}
@@ -98,8 +93,7 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 			if err != nil {
 				return nil, fmt.Errorf("generate models for schema %s: %w", schema.Name, err)
 			}
-			path := filepath.Join(o.resolvePath(schema.Models.OutputDir), schema.Models.GetOutputFileName())
-			allResults = append(allResults, PrepareResult(path, data))
+			allResults = append(allResults, PrepareResult(input.modelPath, data))
 			debugf("generate models: %s", time.Since(stepStart))
 		}
 
@@ -122,24 +116,11 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 			debugf("sqlc generate: %s", time.Since(stepStart))
 		}
 
-		// Collect constants across schemas that share an output package.
-		if o.shouldRun("constants", opts) && cat != nil {
-			stepStart := time.Now()
-			if err := constGen.AddSchema(o.configDir, &schema, cat); err != nil {
-				return nil, fmt.Errorf("generate constants for schema %s: %w", schema.Name, err)
-			}
-			debugf("collect constants: %s", time.Since(stepStart))
-		}
-
 		o.logger.Infof("schema %q generated in %s", schema.Name, time.Since(start))
 	}
 
-	files, err := constGen.Files()
-	if err != nil {
-		return nil, err
-	}
 	start := len(allResults)
-	for _, file := range files {
+	for _, file := range plan.constants {
 		allResults = append(allResults, PrepareResult(file.Path, file.Content))
 	}
 	if err := ctx.Err(); err != nil {
@@ -173,33 +154,7 @@ func (o *Orchestrator) parseSchema(schema *config.SchemaConfig) (*schemaInput, e
 	return &schemaInput{schema: schema, catalog: cat, files: len(files)}, nil
 }
 
-// Generated query files in the same directory share a sqlc method namespace.
-type queryDir struct {
-	files   map[string]string
-	methods naming.Scope
-}
-
-type queryDirs map[string]queryDir
-
-func (dirs queryDirs) reserve(path, origin string) (naming.Scope, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	dir, file := filepath.Split(abs)
-	q, ok := dirs[dir]
-	if !ok {
-		q = queryDir{files: make(map[string]string), methods: make(naming.Scope)}
-		dirs[dir] = q
-	}
-	if prev, ok := q.files[file]; ok {
-		return nil, fmt.Errorf("query file %q conflicts between %q and %q", path, prev, origin)
-	}
-	q.files[file] = origin
-	return q.methods, nil
-}
-
-func (o *Orchestrator) generateCrud(input *schemaInput, queries queryDirs) ([]GenerationResult, error) {
+func (o *Orchestrator) generateCrud(input *schemaInput) ([]GenerationResult, error) {
 	schema, cat := input.schema, input.catalog
 	if len(schema.Tables) == 0 {
 		return nil, nil
@@ -235,10 +190,7 @@ func (o *Orchestrator) generateCrud(input *schemaInput, queries queryDirs) ([]Ge
 		}
 		goName := parts.GoName()
 		outputPath := input.crudPaths[tableName]
-		names, err := queries.reserve(outputPath, tableName)
-		if err != nil {
-			return nil, err
-		}
+		names := input.queryScopes[outputPath]
 		data, err := gen.GenerateTable(parts.SQLTableName(), goName, tableConfig, defaultCrud, columns, names)
 		if err != nil {
 			return nil, fmt.Errorf("generate table %s: %w", tableName, err)
@@ -251,17 +203,14 @@ func (o *Orchestrator) generateCrud(input *schemaInput, queries queryDirs) ([]Ge
 	return results, nil
 }
 
-func (o *Orchestrator) generateCustomQueries(input *schemaInput, queries queryDirs) ([]GenerationResult, error) {
+func (o *Orchestrator) generateCustomQueries(input *schemaInput) ([]GenerationResult, error) {
 	var results []GenerationResult
 
 	for i, cq := range input.schema.CustomQueries {
 		content := fmt.Sprintf("-- name: %s :%s\n%s\n", cq.Name, cq.Type, cq.SQL)
 
 		outputPath := input.customPaths[i]
-		names, err := queries.reserve(outputPath, cq.Name)
-		if err != nil {
-			return nil, err
-		}
+		names := input.queryScopes[outputPath]
 		if err := names.Declare(cq.Name, "custom query "+cq.Name); err != nil {
 			return nil, err
 		}

@@ -79,8 +79,24 @@ defaults:
 ```
 
 Use distinct method names within a shared package. A table's `queries_dir`
-and `output_dir` override the corresponding defaults. Give different schemas
-distinct paths for query and model files that would otherwise collide.
+and `output_dir` override the corresponding defaults.
+
+Each generated file needs a distinct destination. Before writing, pgxgen
+checks the selected generators across all schemas, resolving relative paths,
+`..` components and existing symbolic links. It also detects existing output
+files linked to one another with hard links. A conflict reports the path and
+both generators. Use `pgxgen validate` to check all stages or
+`pgxgen generate --dry-run` to preview file changes.
+
+Tables in one schema can share a sqlc package. Give each schema its own sqlc
+output directory and keep model packages separate from sqlc packages.
+Within a sqlc directory, reserve `*.sql.go`, `batch.go` and `copyfrom.go` for
+sqlc, even when the current queries do not use them.
+
+Constants from multiple schemas can share an output directory. pgxgen
+combines them into one `constants_gen.go` and checks their Go names.
+If models share that directory, keep the default `models.go` or set
+`models.output_file_name` to another unused filename.
 
 ## Enable methods on tables
 
