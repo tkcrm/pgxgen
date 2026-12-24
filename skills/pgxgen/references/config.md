@@ -21,7 +21,6 @@ version: "2" # Required. Must be "2"
 schemas: [...] # Required. Min 1 schema
 templates: # Optional custom template dirs
   crud_dir: path
-  models_dir: path
 ```
 
 ## Schema Config
@@ -119,9 +118,8 @@ defaults:
   # output_dir: internal/store
 
   crud:
-    auto_clean: true # Remove old _gen.sql before regenerating
-    exclude_table_name: true # GetByID instead of GetUserByID
-    methods: # Default methods for all tables
+    exclude_table_name: true # Get instead of GetUser
+    methods: # Defaults for methods enabled on each table
       create:
         skip_columns: [id, updated_at]
         returning: "*"
@@ -140,7 +138,7 @@ Use `queries_dir_prefix` + `output_dir_prefix` (Pattern A) OR `queries_dir` + `o
 ```yaml
 tables:
   users:
-    primary_column: id # Primary key column. Default: "id"
+    primary_column: id # Set this explicitly for key-based reads and writes
     queries_dir: sql/queries/custom_path # Override queries dir for this table
     output_dir: internal/store/custom # Override output dir for this table
 
@@ -176,11 +174,12 @@ See `references/crud-methods.md` for detailed method configuration.
 When `soft_delete.column` is set:
 
 - `delete` generates `UPDATE SET {column} = now()` instead of `DELETE`
-- `get` and `find` auto-add `WHERE {column} IS NULL`
+- `get`, `find`, `total` and `exists` auto-add `WHERE {column} IS NULL`
 
 ```yaml
 tables:
   posts:
+    primary_column: id
     soft_delete:
       column: deleted_at
     crud:
@@ -199,7 +198,7 @@ custom_queries:
   - name: GetActiveUsers
     type: many # one | many | exec | copyfrom
     table: users # Optional. Associated table
-    output_dir: internal/store/repos/users # Optional. Override output
+    # output_dir: sql/queries/users # Optional override for the SQL file
     sql: |
       SELECT * FROM users
       WHERE is_active = true
@@ -208,15 +207,19 @@ custom_queries:
 
 ## Templates
 
-Override built-in CRUD or model templates:
+The loader accepts `templates.models_dir` and `defaults.crud.auto_clean` for
+compatibility. Generation currently leaves stale files in place and renders
+models directly.
+
+Override built-in CRUD templates with a directory relative to the config or an absolute path.
 
 ```yaml
 templates:
   crud_dir: .pgxgen/templates/crud # Custom CRUD SQL templates
-  models_dir: .pgxgen/templates/models # Custom model templates
 ```
 
-Custom CRUD templates should follow the engine subdirectory structure:
+Use `{{ .ReadWhere }}` in read templates to include the soft-delete condition.
+Store templates under the engine directory.
 `{crud_dir}/{engine}/{method}.sql.tmpl` (e.g., `postgresql/create.sql.tmpl`).
 
 ## Full Example
@@ -261,7 +264,6 @@ schemas:
       queries_dir_prefix: sql/queries
       output_dir_prefix: internal/store/repos
       crud:
-        auto_clean: true
         exclude_table_name: true
         methods:
           create:

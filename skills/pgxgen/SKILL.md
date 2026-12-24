@@ -50,7 +50,7 @@ pgxgen generates CRUD SQL, Go models, and sqlc query code from a single `pgxgen.
 
 1. Read `references/crud-methods.md` for all method types and options
 2. Each CRUD method (create, update, delete, get, find, total, exists, batch_create) has specific options
-3. Soft delete changes behavior of delete/get/find methods automatically
+3. Soft delete turns delete into an update and filters get, find, total and exists
 
 ### When the user asks about type mapping or Go models
 
@@ -61,8 +61,8 @@ pgxgen generates CRUD SQL, Go models, and sqlc query code from a single `pgxgen.
 ### When the user asks about CLI commands
 
 1. Read `references/cli.md` for all commands, flags, and usage
-2. Default command is `pgxgen generate` (runs all generators)
-3. `--dry-run` previews without writing, `--debug` shows timing
+2. Use `pgxgen generate` to run all configured generators
+3. `generate --dry-run` previews pgxgen writes and skips sqlc. Use `--debug` for timing
 4. `pgxgen schema <path>` outputs consolidated DDL from migrations (standalone, no config needed)
 5. `pgxgen fmt <path>` formats SQL files with confirmation prompt (standalone, no config needed)
 
@@ -101,7 +101,6 @@ defaults:
 
 ```bash
 pgxgen migrate --in-place --sqlc-config sqlc.yaml
-rm sqlc.yaml
 pgxgen generate
 ```
 
@@ -144,7 +143,7 @@ tables:
     crud:
       methods:
         delete: {} # generates: UPDATE posts SET deleted_at = now() WHERE id = $1
-        get: {} # auto-adds: WHERE deleted_at IS NULL
+        get: {} # WHERE id = $1 AND deleted_at IS NULL
         find: {} # auto-adds: WHERE deleted_at IS NULL
 ```
 
@@ -179,8 +178,7 @@ sqlc:
 ## Key principles
 
 - pgxgen v2 uses a single `pgxgen.yaml` — never suggest creating a separate `sqlc.yaml` because pgxgen auto-generates it in `.pgxgen/sqlc.yaml`
-- Generated files use `_gen` suffix (`models_gen.go`, `{table}_gen.sql`, `constants_gen.go`) and include a "DO NOT EDIT" marker — never suggest editing generated files
-- Default CRUD settings in `defaults.crud.methods` cascade to all tables; per-table `crud.methods` override specific methods
-- The `returning` option only works with PostgreSQL (other engines use `:exec` instead of `:one`)
-- `auto_clean: true` removes old generated SQL files before regenerating — safe for CI
-- When `exclude_table_name: true`, method names become `GetByID` instead of `GetUserByID`
+- Edit the config, templates or source SQL. Regenerate generated files with pgxgen.
+- Only methods explicitly enabled on a table inherit `defaults.crud.methods`. Set `primary_column` for primary-key filtering.
+- PostgreSQL and SQLite can use `returning` on creates and updates. MySQL uses `:exec`.
+- With `exclude_table_name: true`, `get` generates `Get`. Use `name: GetByID` for an explicit name.

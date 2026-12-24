@@ -151,8 +151,7 @@ schemas:
       # output_dir: internal/store
 
       crud:
-        auto_clean: true
-        exclude_table_name: true # GetByID instead of GetUserByID
+        exclude_table_name: true # Get instead of GetUser
         methods:
           create:
             skip_columns: [id, updated_at]
@@ -201,8 +200,8 @@ schemas:
     custom_queries:
       - name: GetActiveUsers
         type: many # one | many | exec | copyfrom
-        table: users # optional: ties query to a table's output_dir
-        # output_dir: internal/store/reports  # optional override
+        table: users # optional: use the table's queries_dir
+        # output_dir: sql/queries/reports  # explicit SQL directory
         sql: |
           SELECT * FROM users
           WHERE is_active = true
@@ -211,8 +210,19 @@ schemas:
 # Custom templates (optional, override built-in templates)
 templates:
   crud_dir: .pgxgen/templates/crud
-  models_dir: .pgxgen/templates/models
 ```
+
+Set `primary_column` or explicit filters for key-based writes. Omitting both
+can generate an unfiltered update or delete. Only CRUD methods declared on
+a table inherit the corresponding method defaults.
+
+Custom queries use the associated table’s resolved SQL directory unless
+`custom_queries[].output_dir` overrides it. Point sqlc at that directory
+to include those files in generation.
+
+The v2 loader accepts `defaults.crud.auto_clean` and `templates.models_dir`
+but neither setting currently affects generation. Review stale SQL files
+manually when removing tables. Model generation renders Go directly.
 
 ### Path patterns
 
@@ -266,6 +276,9 @@ For `shop.orders`, use `TableShopOrders`, `ColumnShopOrdersID` and
 
 ### CRUD methods
 
+MySQL uses `:exec` for creates and updates even when `returning` is set.
+PostgreSQL and SQLite can use `RETURNING`.
+
 | Method         | SQL                                | sqlc type                          |
 | -------------- | ---------------------------------- | ---------------------------------- |
 | `create`       | INSERT                             | `:one` (with returning) or `:exec` |
@@ -279,15 +292,19 @@ For `shop.orders`, use `TableShopOrders`, `ColumnShopOrdersID` and
 
 ### Soft delete
 
+The built-in `get`, `find`, `total` and `exists` templates filter out deleted rows.
+Custom read templates can use `{{ .ReadWhere }}` for the combined WHERE clause.
+
 ```yaml
 tables:
   posts:
+    primary_column: id
     soft_delete:
       column: deleted_at
     crud:
       methods:
         delete: {} # → UPDATE SET deleted_at = now() WHERE id = $1
-        get: {} # → auto adds WHERE deleted_at IS NULL
+        get: {} # → WHERE id = $1 AND deleted_at IS NULL
         find: {} # → auto adds WHERE deleted_at IS NULL
 ```
 
@@ -339,7 +356,7 @@ This ensures no collisions when the same table name exists in different schemas.
 | `pgxgen generate`           | Generate everything (crud + models + sqlc + constants)                      |
 | `pgxgen generate crud`      | Generate CRUD SQL only                                                      |
 | `pgxgen generate models`    | Generate Go models only                                                     |
-| `pgxgen generate --dry-run` | Preview changes without writing                                             |
+| `pgxgen generate --dry-run` | Preview pgxgen writes and skip sqlc                                         |
 | `pgxgen schema <path>`      | Output consolidated DDL from migrations                                     |
 | `pgxgen fmt <path>`         | Format SQL files (with confirmation)                                        |
 | `pgxgen fmt <path> --check` | Check SQL formatting (for CI, exit 1 if unformatted)                        |
@@ -352,7 +369,7 @@ This ensures no collisions when the same table name exists in different schemas.
 
 ## Schema dump
 
-Output the final consolidated DDL from all migration files — as if all migrations were applied and the schema was dumped. This command is standalone and does not require a `pgxgen.yaml` config.
+Print consolidated DDL for PostgreSQL or SQLite migrations. The command runs without a `pgxgen.yaml` config.
 
 ```bash
 pgxgen schema sql/migrations/postgres                  # PostgreSQL (default)

@@ -1,7 +1,5 @@
 -- name: {{ .MethodName }} :many
-SELECT * FROM {{ .TableName }}
-{{- if .WhereClause }} {{ .WhereClause }}{{ end }}
-{{- if .SoftDeleteWhere }}{{ if .WhereClause }} AND {{ else }} WHERE {{ end }}{{ .SoftDeleteColumn }} IS NULL{{ end }}
+SELECT * FROM {{ .TableName }}{{ with .ReadWhere }} {{ . }}{{ end }}
 {{- if .OrderClause }} {{ .OrderClause }}{{ end }}
 {{- if .LimitClause }} {{ .LimitClause }}{{ end }};
 

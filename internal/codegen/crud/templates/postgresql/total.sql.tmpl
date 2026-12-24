@@ -1,5 +1,3 @@
 -- name: {{ .MethodName }} :one
-SELECT count(1) as total FROM {{ .TableName }}
-{{- if .WhereClause }} {{ .WhereClause }}{{ end }}
-{{- if .SoftDeleteWhere }}{{ if .WhereClause }} AND {{ else }} WHERE {{ end }}{{ .SoftDeleteColumn }} IS NULL{{ end }};
+SELECT count(1) as total FROM {{ .TableName }}{{ with .ReadWhere }} {{ . }}{{ end }};
 
