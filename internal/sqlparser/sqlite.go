@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/antlr4-go/antlr/v4"
@@ -43,7 +42,9 @@ func (p *sqliteParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 			case *sqliteCreateTable:
 				p.handleCreateTable(cat, n)
 			case *sqliteAlterTable:
-				p.handleAlterTable(cat, n)
+				if err := p.handleAlterTable(cat, n); err != nil {
+					return nil, fmt.Errorf("alter table in %s: %w", file, err)
+				}
 			case *sqliteDropTable:
 				p.handleDropTable(cat, n)
 			case *sqliteCreateIndex:
@@ -76,12 +77,21 @@ type sqliteCreateTable struct {
 }
 
 type sqliteAlterTable struct {
-	Schema      string
-	Table       string
-	AddColumn   *catalog.Column
-	AddColumnFK *catalog.ForeignKey // FK from ADD COLUMN's REFERENCES
-	DropColumn  string
-	RenameTable string
+	Schema          string
+	Table           string
+	AddColumn       *catalog.Column
+	AddColumnFKs    []*catalog.ForeignKey
+	AddColumnChecks []*catalog.CheckConstraint
+	DropColumn      string
+	RenameTable     string
+	RenameColumn    *sqliteRename
+}
+
+type sqliteRename struct {
+	Table    bool
+	SQLCName string
+	OldName  string
+	NewName  string
 }
 
 type sqliteDropTable struct {
@@ -106,7 +116,7 @@ type sqliteCreateView struct {
 	IfNotExists bool
 	ColumnNames []string
 	Query       string // raw SELECT text
-	SelectCore  *sqliteparser.Select_coreContext
+	SelectCore  sqliteparser.ISelect_coreContext
 }
 
 type sqliteDropView struct {
@@ -193,7 +203,7 @@ func convertSqliteCreateTable(ctx sqliteparser.ICreate_table_stmtContext) *sqlit
 	}
 
 	if n.Schema_name() != nil {
-		ct.Schema = n.Schema_name().GetText()
+		ct.Schema = sqliteIdentifier(n.Schema_name().GetText())
 	}
 	ct.Name = sqliteIdentifier(n.Table_name().GetText())
 
@@ -291,7 +301,7 @@ func sqliteProcessColumnConstraint(col *catalog.Column, c *sqliteparser.Column_c
 			}
 			ct.Checks = append(ct.Checks, &catalog.CheckConstraint{
 				Name:       name,
-				Expression: expr.GetText(),
+				Expression: sqliteExpressionText(expr),
 			})
 		}
 		return
@@ -327,7 +337,7 @@ func sqliteProcessTableConstraint(tc *sqliteparser.Table_constraintContext, ct *
 		// Mark columns as NOT NULL and IsPrimary
 		for _, pkCol := range pk.Columns {
 			for _, col := range ct.Columns {
-				if col.Name == pkCol {
+				if sqliteIdentifierEqual(col.Name, pkCol) {
 					col.NotNull = true
 					col.IsPrimary = true
 				}
@@ -353,7 +363,7 @@ func sqliteProcessTableConstraint(tc *sqliteparser.Table_constraintContext, ct *
 		if expr := tc.Expr(); expr != nil {
 			ct.Checks = append(ct.Checks, &catalog.CheckConstraint{
 				Name:       constraintName,
-				Expression: expr.GetText(),
+				Expression: sqliteExpressionText(expr),
 			})
 		}
 		return
@@ -466,7 +476,7 @@ func convertSqliteCreateIndexStmt(ctx sqliteparser.ICreate_index_stmtContext) *s
 
 	ci := &sqliteCreateIndex{}
 	if n.Schema_name() != nil {
-		ci.Schema = n.Schema_name().GetText()
+		ci.Schema = sqliteIdentifier(n.Schema_name().GetText())
 	}
 	ci.TableName = sqliteIdentifier(n.Table_name().GetText())
 
@@ -479,15 +489,32 @@ func convertSqliteCreateIndexStmt(ctx sqliteparser.ICreate_index_stmtContext) *s
 	}
 	for _, ic := range n.AllIndexed_column() {
 		if idxCol, ok := ic.(*sqliteparser.Indexed_columnContext); ok {
+			if idxCol.COLLATE_() != nil || idxCol.Asc_desc() != nil {
+				if idx.Modifiers == nil {
+					idx.Modifiers = make(map[int]string)
+				}
+				var suffix string
+				if collation := idxCol.Collation_name(); collation != nil {
+					suffix = " COLLATE " + collation.GetText()
+				}
+				if order := idxCol.Asc_desc(); order != nil {
+					suffix += " " + order.GetText()
+				}
+				idx.Modifiers[len(idx.Columns)] = suffix
+			}
 			if cn := idxCol.Column_name(); cn != nil {
 				idx.Columns = append(idx.Columns, sqliteIdentifier(cn.GetText()))
 			} else if expr := idxCol.Expr(); expr != nil {
-				idx.Columns = append(idx.Columns, expr.GetText())
+				if idx.Expressions == nil {
+					idx.Expressions = make(map[int]bool)
+				}
+				idx.Expressions[len(idx.Columns)] = true
+				idx.Columns = append(idx.Columns, sqliteExpressionText(expr))
 			}
 		}
 	}
 	if n.WHERE_() != nil && n.Expr() != nil {
-		idx.Where = n.Expr().GetText()
+		idx.Where = sqliteExpressionText(n.Expr())
 	}
 
 	ci.Index = idx
@@ -503,7 +530,7 @@ func convertSqliteAlterTable(ctx sqliteparser.IAlter_table_stmtContext) *sqliteA
 	at := &sqliteAlterTable{}
 
 	if n.Schema_name() != nil {
-		at.Schema = n.Schema_name().GetText()
+		at.Schema = sqliteIdentifier(n.Schema_name().GetText())
 	}
 	if n.Table_name() != nil {
 		at.Table = sqliteIdentifier(n.Table_name().GetText())
@@ -532,10 +559,8 @@ func convertSqliteAlterTable(ctx sqliteparser.IAlter_table_stmtContext) *sqliteA
 				sqliteProcessColumnConstraint(col, constraint, tempCT)
 			}
 			at.AddColumn = col
-			// If a FK was found in column constraints, pass it along
-			if len(tempCT.ForeignKeys) > 0 {
-				at.AddColumnFK = tempCT.ForeignKeys[0]
-			}
+			at.AddColumnFKs = tempCT.ForeignKeys
+			at.AddColumnChecks = tempCT.Checks
 		}
 	}
 
@@ -547,9 +572,14 @@ func convertSqliteAlterTable(ctx sqliteparser.IAlter_table_stmtContext) *sqliteA
 		}
 	}
 
-	// RENAME TO
-	if n.RENAME_() != nil && n.New_table_name() != nil {
+	if n.New_table_name() != nil {
 		at.RenameTable = sqliteIdentifier(n.New_table_name().GetText())
+	} else if old, next := n.GetOld_column_name(), n.GetNew_column_name(); old != nil && next != nil {
+		at.RenameColumn = &sqliteRename{
+			OldName:  sqliteIdentifier(old.GetText()),
+			NewName:  sqliteOriginalName(next.GetText()),
+			SQLCName: sqliteIdentifier(next.GetText()),
+		}
 	}
 
 	return at
@@ -565,7 +595,7 @@ func convertSqliteDropStmt(ctx sqliteparser.IDrop_stmtContext) sqliteStmt {
 	if n.TABLE_() != nil {
 		dt := &sqliteDropTable{}
 		if n.Schema_name() != nil {
-			dt.Schema = n.Schema_name().GetText()
+			dt.Schema = sqliteIdentifier(n.Schema_name().GetText())
 		}
 		if n.Any_name() != nil {
 			dt.Name = sqliteIdentifier(n.Any_name().GetText())
@@ -577,7 +607,7 @@ func convertSqliteDropStmt(ctx sqliteparser.IDrop_stmtContext) sqliteStmt {
 	if n.VIEW_() != nil {
 		dv := &sqliteDropView{}
 		if n.Schema_name() != nil {
-			dv.Schema = n.Schema_name().GetText()
+			dv.Schema = sqliteIdentifier(n.Schema_name().GetText())
 		}
 		if n.Any_name() != nil {
 			dv.Name = sqliteIdentifier(n.Any_name().GetText())
@@ -589,7 +619,7 @@ func convertSqliteDropStmt(ctx sqliteparser.IDrop_stmtContext) sqliteStmt {
 	if n.INDEX_() != nil {
 		di := &sqliteDropIndex{}
 		if n.Schema_name() != nil {
-			di.Schema = n.Schema_name().GetText()
+			di.Schema = sqliteIdentifier(n.Schema_name().GetText())
 		}
 		if n.Any_name() != nil {
 			di.Name = sqliteIdentifier(n.Any_name().GetText())
@@ -607,7 +637,7 @@ func (p *sqliteParser) handleCreateTable(cat *catalog.Catalog, ct *sqliteCreateT
 
 	if ct.IfNotExists {
 		for _, t := range schema.Tables {
-			if t.Name == ct.Name {
+			if sqliteIdentifierEqual(t.Name, ct.Name) {
 				return
 			}
 		}
@@ -626,24 +656,40 @@ func (p *sqliteParser) handleCreateTable(cat *catalog.Catalog, ct *sqliteCreateT
 	schema.Tables = append(schema.Tables, table)
 }
 
-func (p *sqliteParser) handleAlterTable(cat *catalog.Catalog, at *sqliteAlterTable) {
+func (p *sqliteParser) handleAlterTable(cat *catalog.Catalog, at *sqliteAlterTable) error {
 	schemaName := cmp.Or(at.Schema, cat.DefaultSchema)
 
 	table := p.findTable(cat, schemaName, at.Table)
 	if table == nil {
-		return
+		if at.RenameColumn != nil {
+			return fmt.Errorf("table %q not found", at.Table)
+		}
+		return nil
+	}
+	if rename := at.RenameColumn; rename != nil {
+		col, err := cat.RenameColumn(table, rename.OldName, rename.NewName, sqliteIdentifierEqual)
+		if err != nil {
+			return err
+		}
+		// sqlc folds unquoted SQLite names to lowercase even though SQLite
+		// preserves their spelling in the schema.
+		col.SQLCName = ""
+		if rename.SQLCName != rename.NewName {
+			col.SQLCName = rename.SQLCName
+		}
+		rename.rewriteExpressions(table)
+		return p.renameViews(cat, table.Schema, table.Name, rename)
 	}
 
 	if at.AddColumn != nil {
 		table.Columns = append(table.Columns, at.AddColumn)
-		if at.AddColumnFK != nil {
-			table.ForeignKeys = append(table.ForeignKeys, at.AddColumnFK)
-		}
+		table.ForeignKeys = append(table.ForeignKeys, at.AddColumnFKs...)
+		table.Checks = append(table.Checks, at.AddColumnChecks...)
 	}
 
 	if at.DropColumn != "" {
 		for i, c := range table.Columns {
-			if c.Name == at.DropColumn {
+			if sqliteIdentifierEqual(c.Name, at.DropColumn) {
 				table.Columns = append(table.Columns[:i], table.Columns[i+1:]...)
 				break
 			}
@@ -651,8 +697,12 @@ func (p *sqliteParser) handleAlterTable(cat *catalog.Catalog, at *sqliteAlterTab
 	}
 
 	if at.RenameTable != "" {
-		table.Name = at.RenameTable
+		rename := &sqliteRename{Table: true, OldName: table.Name, NewName: at.RenameTable}
+		cat.RenameTable(table, at.RenameTable, sqliteIdentifierEqual)
+		rename.rewriteExpressions(table)
+		return p.renameViews(cat, table.Schema, rename.OldName, rename)
 	}
+	return nil
 }
 
 func (p *sqliteParser) handleCreateIndex(cat *catalog.Catalog, ci *sqliteCreateIndex) {
@@ -670,10 +720,10 @@ func (p *sqliteParser) handleDropIndex(cat *catalog.Catalog, di *sqliteDropIndex
 	schemaName := cmp.Or(di.Schema, cat.DefaultSchema)
 
 	for _, s := range cat.Schemas {
-		if s.Name == schemaName {
+		if sqliteIdentifierEqual(s.Name, schemaName) {
 			for _, t := range s.Tables {
 				for i, idx := range t.Indexes {
-					if strings.EqualFold(idx.Name, di.Name) {
+					if sqliteIdentifierEqual(idx.Name, di.Name) {
 						t.Indexes = append(t.Indexes[:i], t.Indexes[i+1:]...)
 						return
 					}
@@ -685,9 +735,9 @@ func (p *sqliteParser) handleDropIndex(cat *catalog.Catalog, di *sqliteDropIndex
 
 func (p *sqliteParser) findTable(cat *catalog.Catalog, schemaName, tableName string) *catalog.Table {
 	for _, s := range cat.Schemas {
-		if s.Name == schemaName {
+		if sqliteIdentifierEqual(s.Name, schemaName) {
 			for _, t := range s.Tables {
-				if strings.EqualFold(t.Name, tableName) {
+				if sqliteIdentifierEqual(t.Name, tableName) {
 					return t
 				}
 			}
@@ -700,9 +750,9 @@ func (p *sqliteParser) handleDropTable(cat *catalog.Catalog, dt *sqliteDropTable
 	schemaName := cmp.Or(dt.Schema, cat.DefaultSchema)
 
 	for _, s := range cat.Schemas {
-		if s.Name == schemaName {
+		if sqliteIdentifierEqual(s.Name, schemaName) {
 			for i, t := range s.Tables {
-				if strings.EqualFold(t.Name, dt.Name) {
+				if sqliteIdentifierEqual(t.Name, dt.Name) {
 					s.Tables = append(s.Tables[:i], s.Tables[i+1:]...)
 					return
 				}
@@ -713,7 +763,7 @@ func (p *sqliteParser) handleDropTable(cat *catalog.Catalog, dt *sqliteDropTable
 
 func (p *sqliteParser) getOrCreateSchema(cat *catalog.Catalog, name string) *catalog.Schema {
 	for _, s := range cat.Schemas {
-		if s.Name == name {
+		if sqliteIdentifierEqual(s.Name, name) {
 			return s
 		}
 	}
@@ -733,7 +783,7 @@ func convertSqliteCreateView(ctx sqliteparser.ICreate_view_stmtContext) *sqliteC
 	}
 
 	if n.Schema_name() != nil {
-		cv.Schema = n.Schema_name().GetText()
+		cv.Schema = sqliteIdentifier(n.Schema_name().GetText())
 	}
 	if n.View_name() != nil {
 		cv.Name = sqliteIdentifier(n.View_name().GetText())
@@ -755,9 +805,7 @@ func convertSqliteCreateView(ctx sqliteparser.ICreate_view_stmtContext) *sqliteC
 		}
 		// Capture Select_core for column resolution
 		if cores := selCtx.AllSelect_core(); len(cores) > 0 {
-			if sc, ok := cores[0].(*sqliteparser.Select_coreContext); ok {
-				cv.SelectCore = sc
-			}
+			cv.SelectCore = cores[0]
 		}
 	}
 
@@ -771,7 +819,7 @@ func (p *sqliteParser) handleCreateView(cat *catalog.Catalog, cv *sqliteCreateVi
 
 	if cv.IfNotExists {
 		for _, v := range schema.Views {
-			if strings.EqualFold(v.Name, cv.Name) {
+			if sqliteIdentifierEqual(v.Name, cv.Name) {
 				return
 			}
 		}
@@ -781,10 +829,11 @@ func (p *sqliteParser) handleCreateView(cat *catalog.Catalog, cv *sqliteCreateVi
 	columns := p.resolveViewColumns(cat, cv)
 
 	schema.Views = append(schema.Views, &catalog.View{
-		Name:    cv.Name,
-		Schema:  schemaName,
-		Columns: columns,
-		Query:   cv.Query,
+		Name:            cv.Name,
+		Schema:          schemaName,
+		Columns:         columns,
+		Query:           cv.Query,
+		ExplicitColumns: cv.ColumnNames,
 	})
 }
 
@@ -836,26 +885,25 @@ func (p *sqliteParser) resolveViewColumns(cat *catalog.Catalog, cv *sqliteCreate
 			colName = sqliteIdentifier(rc.Column_alias().GetText())
 		}
 
-		// Try to extract column reference from expression
-		if rc.Expr() != nil {
-			text := rc.Expr().GetText()
-			// Simple column reference: "table.column" or "column"
+		// Use identifier nodes so dots inside quoted names are not qualifiers.
+		if ref, ok := rc.Expr().(*sqliteparser.Expr_qualified_column_nameContext); ok {
+			refCol := sqliteIdentifier(ref.Column_name().GetText())
 			if colName == "" {
-				parts := strings.Split(text, ".")
-				colName = sqliteIdentifier(parts[len(parts)-1])
+				colName = refCol
 			}
-			// Try to resolve type
-			parts := strings.Split(text, ".")
-			var refTable, refCol string
-			if len(parts) == 2 {
-				refTable = sqliteIdentifier(parts[0])
-				refCol = sqliteIdentifier(parts[1])
-			} else if len(parts) == 1 {
-				refCol = sqliteIdentifier(parts[0])
+			var refTable string
+			if name := ref.Table_name(); name != nil {
+				refTable = sqliteIdentifier(name.GetText())
+			} else if len(fromTables) == 1 {
+				for alias := range fromTables {
+					refTable = alias
+				}
 			}
 			if resolved := p.findSqliteColumnType(cat, refTable, refCol, fromTables); resolved != "" {
 				colType = resolved
 			}
+		} else if colName == "" && rc.Expr() != nil {
+			colName = rc.Expr().GetText()
 		}
 
 		if colName == "" {
@@ -872,7 +920,7 @@ func (p *sqliteParser) resolveViewColumns(cat *catalog.Catalog, cv *sqliteCreate
 	return columns
 }
 
-func (p *sqliteParser) extractFromTablesSQL(sc *sqliteparser.Select_coreContext) map[string]string {
+func (p *sqliteParser) extractFromTablesSQL(sc sqliteparser.ISelect_coreContext) map[string]string {
 	tables := make(map[string]string)
 	for _, itos := range sc.AllTable_or_subquery() {
 		tos, ok := itos.(*sqliteparser.Table_or_subqueryContext)
@@ -918,6 +966,7 @@ func (p *sqliteParser) expandSqliteStar(cat *catalog.Catalog, tableName string, 
 			for _, col := range cols {
 				columns = append(columns, &catalog.Column{
 					Name:     col.Name,
+					SQLCName: col.SQLCName,
 					Type:     col.Type,
 					FullType: col.FullType,
 					NotNull:  col.NotNull,
@@ -932,6 +981,7 @@ func (p *sqliteParser) expandSqliteStar(cat *catalog.Catalog, tableName string, 
 			for _, col := range cols {
 				columns = append(columns, &catalog.Column{
 					Name:     col.Name,
+					SQLCName: col.SQLCName,
 					Type:     col.Type,
 					FullType: col.FullType,
 					NotNull:  col.NotNull,
@@ -945,12 +995,12 @@ func (p *sqliteParser) expandSqliteStar(cat *catalog.Catalog, tableName string, 
 func (p *sqliteParser) findTableOrViewColumns(cat *catalog.Catalog, name string) []*catalog.Column {
 	for _, s := range cat.Schemas {
 		for _, t := range s.Tables {
-			if strings.EqualFold(t.Name, name) {
+			if sqliteIdentifierEqual(t.Name, name) {
 				return t.Columns
 			}
 		}
 		for _, v := range s.Views {
-			if strings.EqualFold(v.Name, name) {
+			if sqliteIdentifierEqual(v.Name, name) {
 				return v.Columns
 			}
 		}
@@ -971,21 +1021,21 @@ func (p *sqliteParser) findSqliteColumnType(cat *catalog.Catalog, tableName, col
 
 	for _, s := range cat.Schemas {
 		for _, t := range s.Tables {
-			if tableName != "" && !strings.EqualFold(t.Name, tableName) {
+			if tableName != "" && !sqliteIdentifierEqual(t.Name, tableName) {
 				continue
 			}
 			for _, c := range t.Columns {
-				if strings.EqualFold(c.Name, colName) {
+				if sqliteIdentifierEqual(c.Name, colName) {
 					return c.Type
 				}
 			}
 		}
 		for _, v := range s.Views {
-			if tableName != "" && !strings.EqualFold(v.Name, tableName) {
+			if tableName != "" && !sqliteIdentifierEqual(v.Name, tableName) {
 				continue
 			}
 			for _, c := range v.Columns {
-				if strings.EqualFold(c.Name, colName) {
+				if sqliteIdentifierEqual(c.Name, colName) {
 					return c.Type
 				}
 			}
@@ -998,9 +1048,9 @@ func (p *sqliteParser) handleDropView(cat *catalog.Catalog, dv *sqliteDropView) 
 	schemaName := cmp.Or(dv.Schema, cat.DefaultSchema)
 
 	for _, s := range cat.Schemas {
-		if s.Name == schemaName {
+		if sqliteIdentifierEqual(s.Name, schemaName) {
 			for i, v := range s.Views {
-				if strings.EqualFold(v.Name, dv.Name) {
+				if sqliteIdentifierEqual(v.Name, dv.Name) {
 					s.Views = append(s.Views[:i], s.Views[i+1:]...)
 					return
 				}
@@ -1009,10 +1059,43 @@ func (p *sqliteParser) handleDropView(cat *catalog.Catalog, dv *sqliteDropView) 
 	}
 }
 
-func sqliteIdentifier(id string) string {
-	if len(id) >= 2 && id[0] == '"' && id[len(id)-1] == '"' {
-		unquoted, _ := strconv.Unquote(id)
-		return unquoted
+// SQLite folds ASCII only. Quoted "É" and "é" can name different columns.
+func sqliteIdentifierEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
 	}
-	return strings.ToLower(id)
+	fold := func(c byte) byte {
+		if 'A' <= c && c <= 'Z' {
+			return c + ('a' - 'A')
+		}
+		return c
+	}
+	for i := range len(a) {
+		if fold(a[i]) != fold(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func sqliteIdentifier(id string) string {
+	name := sqliteOriginalName(id)
+	if name == id {
+		return strings.ToLower(id)
+	}
+	return name
+}
+
+func sqliteOriginalName(id string) string {
+	if len(id) >= 2 {
+		first, last := id[0], id[len(id)-1]
+		switch {
+		case first == '[' && last == ']':
+			return id[1 : len(id)-1]
+		case first == last && (first == '"' || first == '`' || first == '\''):
+			quote := id[:1]
+			return strings.ReplaceAll(id[1:len(id)-1], quote+quote, quote)
+		}
+	}
+	return id
 }

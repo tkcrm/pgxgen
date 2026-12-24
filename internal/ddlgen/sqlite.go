@@ -29,7 +29,11 @@ func (g *sqliteGenerator) Generate(cat *catalog.Catalog) (string, error) {
 }
 
 func (g *sqliteGenerator) writeView(buf *strings.Builder, view *catalog.View) {
-	fmt.Fprintf(buf, "CREATE VIEW %s AS\n%s;\n\n", pgQuoteIdent(view.Name), view.Query)
+	fmt.Fprintf(buf, "CREATE VIEW %s", pgQuoteIdent(view.Name))
+	if len(view.ExplicitColumns) > 0 {
+		fmt.Fprintf(buf, " (%s)", joinQuoted(view.ExplicitColumns))
+	}
+	fmt.Fprintf(buf, " AS\n%s;\n\n", view.Query)
 }
 
 func (g *sqliteGenerator) writeTable(buf *strings.Builder, table *catalog.Table) {
@@ -147,7 +151,18 @@ func (g *sqliteGenerator) writeIndexes(buf *strings.Builder, table *catalog.Tabl
 		if idx.IfNotExists {
 			buf.WriteString("IF NOT EXISTS ")
 		}
-		fmt.Fprintf(buf, "%s ON %s(%s)", pgQuoteIdent(idx.Name), pgQuoteIdent(table.Name), joinQuoted(idx.Columns))
+		fmt.Fprintf(buf, "%s ON %s(", pgQuoteIdent(idx.Name), pgQuoteIdent(table.Name))
+		for i, col := range idx.Columns {
+			if i != 0 {
+				buf.WriteString(", ")
+			}
+			if !idx.Expressions[i] {
+				col = pgQuoteIdent(col)
+			}
+			buf.WriteString(col)
+			buf.WriteString(idx.Modifiers[i])
+		}
+		buf.WriteByte(')')
 		if idx.Where != "" {
 			fmt.Fprintf(buf, " WHERE %s", idx.Where)
 		}
