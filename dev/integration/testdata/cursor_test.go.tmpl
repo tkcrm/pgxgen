@@ -1,0 +1,59 @@
+package integration
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"example.org/pgxgen/integration/DIRECTION/feed"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCursorDIRECTION(t *testing.T) {
+	ctx := t.Context()
+	db, exec, _ := open(t)
+	ddl, err := os.ReadFile("../DIRECTION/cursor.sql")
+	require.NoError(t, err)
+	exec(strings.Replace(string(ddl), "CREATE TABLE", "CREATE TEMPORARY TABLE", 1))
+	exec(`INSERT INTO cursor_items (id, created_at, tenant_id, score, deleted_at) VALUES
+		(1, '2020-02-01 00:00:00.000', 3, 2, NULL),
+		(2, '2020-01-01 00:00:00.000', 3, 0, NULL),
+		(3, '2020-02-01 00:00:00.000', 3, 0, NULL),
+		(4, '2020-01-01 00:00:00.000', 3, 2, NULL),
+		(5, '2020-02-01 00:00:00.000', 3, 2, NULL),
+		(6, '2020-01-01 00:00:00.000', 4, 0, NULL),
+		(7, '2020-02-01 00:00:00.000', 3, 2, '2021-01-01 00:00:00'),
+		(8, '2020-01-01 00:00:00.000', 3, 1, NULL)`)
+
+	q := feed.New(db)
+	want := []int64{2, 4, 1, 3, 5}
+	if "DIRECTION" == "DESC" {
+		want = []int64{5, 3, 1, 4, 2}
+	}
+	for _, first := range []feed.FindParams{
+		{TenantID: 3, Limit: 1},
+		{TenantID: 3, Limit: 2},
+		{TenantID: 3, Limit: 3},
+		{TenantID: 3, Limit: 8},
+	} {
+		rows, err := q.Find(ctx, first)
+		require.NoError(t, err)
+		var ids []int64
+		for len(rows) > 0 {
+			require.Len(t, rows, min(int(first.Limit), len(want)-len(ids)))
+			for _, row := range rows {
+				ids = append(ids, row.ID)
+			}
+			last := rows[len(rows)-1]
+			rows, err = q.FindAfter(ctx, feed.FindAfterParams{
+				TenantID:    first.TenantID,
+				CreatedAt:   last.CreatedAt,
+				CreatedAt_2: last.CreatedAt,
+				ID:          last.ID,
+				Limit:       first.Limit,
+			})
+			require.NoError(t, err)
+		}
+		require.Equal(t, want, ids)
+	}
+}

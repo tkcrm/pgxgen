@@ -163,7 +163,7 @@ func TestMySQLPrimaryFilterSpelling(t *testing.T) {
 }
 
 func TestQualifiedFilterOnBareTable(t *testing.T) {
-	gen := newTestGenerator(t, "postgresql").ForTable(&catalog.Table{Schema: "public", Name: "line-item"})
+	gen := newTestGenerator(t, "postgresql").ForTable(nil, &catalog.Table{Schema: "public", Name: "line-item"})
 	method := &config.MethodConfig{Where: map[string]config.WhereParamConfig{"public.line-item.select": {}}}
 	table := config.TableConfig{Crud: &config.TableCrudConfig{Methods: map[string]*config.MethodConfig{"find": method}}}
 	sql, err := gen.GenerateTable("line-item", "line_item", table, nil, []string{"select"}, make(naming.Scope))

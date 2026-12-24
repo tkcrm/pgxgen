@@ -98,7 +98,7 @@ func (o *Orchestrator) validateSchema(ctx context.Context, in *schemaInput, chec
 func (o *Orchestrator) validateTable(in *schemaInput, settings config.TableSettings, table *catalog.Table, opts GenerateOpts) error {
 	s, key := in.schema, settings.Key
 	t := s.Tables[key]
-	columns, gen := crud.TableColumns(table), in.generator.ForTable(table)
+	columns, gen := crud.TableColumns(table), in.generator.ForTable(in.catalog, table)
 	if err := gen.ValidateTableColumns(t, columns); err != nil {
 		return err
 	}

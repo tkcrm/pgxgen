@@ -428,8 +428,11 @@
             "methods": {
               "type": "object",
               "description": "Defaults for methods explicitly enabled under tables.{name}.crud.methods.",
+              "properties": {
+                "find": { "$ref": "#/definitions/method_without_bulk" }
+              },
               "additionalProperties": {
-                "$ref": "#/definitions/method_without_bulk"
+                "$ref": "#/definitions/ordinary_method"
               }
             }
           }
@@ -503,11 +506,12 @@
               "type": "object",
               "description": "CRUD methods to generate for this table. Method keys are well-known: `create`, `update`, `delete`, `get`, `find`, `total`, `exists`, `batch_create`. An empty object (`{}`) enables a method with default settings.",
               "properties": {
-                "update": { "$ref": "#/definitions/method" },
-                "delete": { "$ref": "#/definitions/method" }
+                "find": { "$ref": "#/definitions/method_without_bulk" },
+                "update": { "$ref": "#/definitions/write_method" },
+                "delete": { "$ref": "#/definitions/write_method" }
               },
               "additionalProperties": {
-                "$ref": "#/definitions/method_without_bulk"
+                "$ref": "#/definitions/ordinary_method"
               }
             }
           }
@@ -536,6 +540,18 @@
         }
       }
     },
+    "ordinary_method": {
+      "allOf": [
+        { "$ref": "#/definitions/method_without_bulk" },
+        { "properties": { "cursor": false } }
+      ]
+    },
+    "write_method": {
+      "allOf": [
+        { "$ref": "#/definitions/method" },
+        { "properties": { "cursor": false } }
+      ]
+    },
     "method_without_bulk": {
       "allOf": [
         { "$ref": "#/definitions/method" },
@@ -545,6 +561,8 @@
     "method": {
       "type": ["object", "null"],
       "additionalProperties": false,
+      "if": { "required": ["cursor"] },
+      "then": { "properties": { "limit": { "const": false }, "order": false } },
       "description": "CRUD method definition. `null` or `{}` enables the method with default settings derived from the table.",
       "properties": {
         "allow_all_rows": {
@@ -593,6 +611,21 @@
           "type": "object",
           "description": "Override the generated value for specific columns with a literal SQL expression (e.g. `{ created_at: \"now()\" }`). Such columns are filled by SQL instead of Go.",
           "additionalProperties": { "type": "string" }
+        },
+        "cursor": {
+          "type": "object",
+          "description": "Generate first and continuation pages using the declared primary key as a tie-breaker.",
+          "required": ["columns"],
+          "additionalProperties": false,
+          "properties": {
+            "columns": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "\\S" }
+            },
+            "direction": { "type": "string", "enum": ["ASC", "DESC"], "default": "DESC" }
+          }
         },
         "limit": {
           "type": "boolean",

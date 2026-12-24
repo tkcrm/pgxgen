@@ -257,6 +257,9 @@ func mergeMethod(base, override *MethodConfig) *MethodConfig {
 	if override.Limit {
 		result.Limit = override.Limit
 	}
+	if override.Cursor != nil {
+		result.Cursor = override.Cursor
+	}
 	if override.Order != nil {
 		result.Order = override.Order
 	}

@@ -1,0 +1,19 @@
+version: "2"
+schemas:
+  - name: feed
+    engine: ENGINE
+    schema_dir: cursor.sql
+    sqlc: {defaults: {sql_package: DRIVER}}
+    defaults:
+      queries_dir: queries
+      output_dir: feed
+      crud: {exclude_table_name: true}
+    tables:
+      cursor_items:
+        soft_delete: {column: deleted_at}
+        crud:
+          methods:
+            find:
+              cursor: {columns: [created_at, id], direction: DIRECTION}
+              where: {tenant_id: {}}
+              where_additional: ["score = 0 OR score > 1"]

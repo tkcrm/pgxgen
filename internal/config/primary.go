@@ -37,24 +37,35 @@ func (cfg *V2Config) checkPrimaryColumnNodes(schemas yaml.Node) error {
 	}
 	var raw []struct {
 		Defaults struct {
-			Crud flags `yaml:"crud"`
+			Crud struct {
+				Flags  flags          `yaml:",inline"`
+				Cursor cursorSettings `yaml:",inline"`
+			} `yaml:"crud"`
 		} `yaml:"defaults"`
 		Tables map[string]struct {
-			Flags  flags     `yaml:",inline"`
-			Single yaml.Node `yaml:"primary_column"`
-			List   yaml.Node `yaml:"primary_columns"`
+			Flags  flags          `yaml:",inline"`
+			Crud   cursorSettings `yaml:"crud"`
+			Single yaml.Node      `yaml:"primary_column"`
+			List   yaml.Node      `yaml:"primary_columns"`
 		} `yaml:"tables"`
 	}
 	if err := schemas.Decode(&raw); err != nil {
 		return err
 	}
 	for i, schema := range raw {
-		if err := validate(fmt.Sprintf("schemas[%d].defaults.crud", i), schema.Defaults.Crud); err != nil {
+		if err := validate(fmt.Sprintf("schemas[%d].defaults.crud", i), schema.Defaults.Crud.Flags); err != nil {
+			return err
+		}
+		if err := schema.Defaults.Crud.Cursor.check(fmt.Sprintf("schemas[%d].defaults", i)); err != nil {
 			return err
 		}
 		for _, name := range slices.Sorted(maps.Keys(schema.Tables)) {
 			fields := schema.Tables[name]
-			if err := validate(fmt.Sprintf("schemas[%d].tables.%s", i, name), fields.Flags); err != nil {
+			path := fmt.Sprintf("schemas[%d].tables.%s", i, name)
+			if err := validate(path, fields.Flags); err != nil {
+				return err
+			}
+			if err := fields.Crud.check(path); err != nil {
 				return err
 			}
 			// An explicit empty scalar must not silently turn on inference.
