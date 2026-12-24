@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/format"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -99,6 +100,9 @@ func renderModelsRaw(
 	var renames naming.Renames
 	if sqlcOverrides != nil {
 		renames = sqlcOverrides.Rename
+		resolved := *sqlcOverrides
+		resolved.Columns = sqlcOverrides.QualifiedColumns(cat.DefaultSchema)
+		sqlcOverrides = &resolved
 	}
 	modelName := func(name, schema string) string {
 		key := naming.Qualified(name, schema, cat.DefaultSchema)
@@ -121,14 +125,18 @@ func renderModelsRaw(
 				enums = append(enums, e)
 			}
 		}
+		prefix := cmp.Or(schema.Name, cat.DefaultSchema)
+		if prefix != "" {
+			prefix += "."
+		}
 		for _, t := range schema.Tables {
 			if !slices.Contains(cfg.SkipTables, t.Name) {
-				tables = append(tables, model{t.Name, modelName(t.Name, schema.Name), t.Comment, t.Columns})
+				tables = append(tables, model{prefix + t.Name, modelName(t.Name, schema.Name), t.Comment, t.Columns})
 			}
 		}
 		for _, v := range schema.Views {
 			if !slices.Contains(cfg.SkipTables, v.Name) {
-				views = append(views, model{v.Name, modelName(v.Name, schema.Name), v.Comment, v.Columns})
+				views = append(views, model{prefix + v.Name, modelName(v.Name, schema.Name), v.Comment, v.Columns})
 			}
 		}
 	}
@@ -338,22 +346,32 @@ func buildTags(cfg *config.ModelsConfig, tableName string, col *catalog.Column, 
 		}
 	}
 
+	// A column-specific tag replaces the corresponding generated tag.
+	var extra []string
+	if sqlcOverrides != nil {
+		columnKey := tableName + "." + col.Name
+		for _, co := range sqlcOverrides.Columns {
+			if co.Column != columnKey || co.GoStructTag == "" {
+				continue
+			}
+			tag := reflect.StructTag(co.GoStructTag)
+			if _, ok := tag.Lookup("db"); ok {
+				emitDb = false
+			}
+			if _, ok := tag.Lookup("json"); ok {
+				emitJson = false
+			}
+			extra = append(extra, co.GoStructTag)
+		}
+	}
+
 	if emitDb {
 		tags = append(tags, fmt.Sprintf("db:%q", col.Name))
 	}
 	if emitJson {
 		tags = append(tags, fmt.Sprintf("json:%q", col.Name))
 	}
-
-	// sqlc column overrides: go_struct_tag
-	if sqlcOverrides != nil {
-		columnKey := tableName + "." + col.Name
-		for _, co := range sqlcOverrides.Columns {
-			if co.Column == columnKey && co.GoStructTag != "" {
-				tags = append(tags, co.GoStructTag)
-			}
-		}
-	}
+	tags = append(tags, extra...)
 
 	// Custom tags from config
 	for _, ct := range cfg.CustomTags {
