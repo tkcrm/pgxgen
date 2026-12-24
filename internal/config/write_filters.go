@@ -39,7 +39,7 @@ func (cfg *V2Config) ValidateWriteFilters() error {
 				continue
 			}
 			for _, name := range slices.Sorted(maps.Keys(table.Crud.Methods)) {
-				if err := validateWriteFilter(table.PrimaryColumn, name, table.Crud.Methods[name]); err != nil {
+				if err := validateWriteFilter(table, name, table.Crud.Methods[name]); err != nil {
 					return fmt.Errorf("schema %q: tables.%s.crud.methods.%s: %w", schema.Name, tableName, name, err)
 				}
 			}
@@ -48,7 +48,7 @@ func (cfg *V2Config) ValidateWriteFilters() error {
 	return nil
 }
 
-func validateWriteFilter(primary, name string, method *MethodConfig) error {
+func validateWriteFilter(table TableConfig, name string, method *MethodConfig) error {
 	if method == nil {
 		method = &MethodConfig{}
 	}
@@ -59,6 +59,7 @@ func validateWriteFilter(primary, name string, method *MethodConfig) error {
 		return nil
 	}
 
+	primary := table.PrimaryColumn
 	if primary != "" && strings.TrimSpace(primary) == "" {
 		return errors.New("primary_column cannot be blank")
 	}
@@ -83,11 +84,11 @@ func validateWriteFilter(primary, name string, method *MethodConfig) error {
 		}
 	}
 
-	if primary != "" || len(method.Where) > 0 || len(method.WhereAdditional) > 0 {
+	if primary != "" || len(table.PrimaryColumns) > 0 || len(method.Where) > 0 || len(method.WhereAdditional) > 0 {
 		return nil
 	}
 	if method.AllowAllRows != nil && *method.AllowAllRows {
 		return nil
 	}
-	return errors.New("unfiltered write: set primary_column, where or where_additional, or explicitly set allow_all_rows: true for this method")
+	return errors.New("unfiltered write: set primary_column, primary_columns, where or where_additional, or explicitly set allow_all_rows: true for this method")
 }

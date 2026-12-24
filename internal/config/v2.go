@@ -151,13 +151,14 @@ type ConstantsDefaultsConfig struct {
 
 // TableConfig defines per-table settings (crud + constants + sqlc overrides).
 type TableConfig struct {
-	PrimaryColumn string                `yaml:"primary_column,omitempty"`
-	QueriesDir    string                `yaml:"queries_dir,omitempty"` // override
-	OutputDir     string                `yaml:"output_dir,omitempty"`  // override
-	Sqlc          *TableSqlcConfig      `yaml:"sqlc,omitempty"`
-	Crud          *TableCrudConfig      `yaml:"crud,omitempty"`
-	Constants     *TableConstantsConfig `yaml:"constants,omitempty"`
-	SoftDelete    *SoftDeleteConfig     `yaml:"soft_delete,omitempty"`
+	PrimaryColumn  string                `yaml:"primary_column,omitempty"`
+	PrimaryColumns []string              `yaml:"primary_columns,omitempty"`
+	QueriesDir     string                `yaml:"queries_dir,omitempty"` // override
+	OutputDir      string                `yaml:"output_dir,omitempty"`  // override
+	Sqlc           *TableSqlcConfig      `yaml:"sqlc,omitempty"`
+	Crud           *TableCrudConfig      `yaml:"crud,omitempty"`
+	Constants      *TableConstantsConfig `yaml:"constants,omitempty"`
+	SoftDelete     *SoftDeleteConfig     `yaml:"soft_delete,omitempty"`
 }
 
 // TableSqlcConfig holds per-table sqlc overrides.

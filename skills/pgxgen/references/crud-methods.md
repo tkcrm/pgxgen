@@ -75,7 +75,8 @@ an expression, write the entire list as SQL, such as
 `"select", coalesce("Title", 'untitled')`.
 
 Custom CRUD templates receive SQL-ready identifiers in `{{ .TableName }}`,
-`{{ .PrimaryColumn }}`, `{{ .SoftDeleteColumn }}` and each column's `.Name`.
+`{{ .PrimaryColumn }}`, the ordered list `.PrimaryColumns`,
+`{{ .SoftDeleteColumn }}` and each column's `.Name`.
 Use them directly without adding another pair of quotes. The same applies
 to `joinNames` and `joinSetClauses`. Quoting leaves template text, generated
 Go names and the values of Go constants unchanged.
@@ -83,9 +84,10 @@ Go names and the values of Go constants unchanged.
 ## Writes
 
 **Every update and delete, including soft delete, needs a filter by default.**
-Set `primary_column` on the table, or add `where` or `where_additional` to the
-method. The primary column adds an equality parameter to `get`, `update` and
-`delete`. It remains in the update list unless you skip it.
+Set `primary_column` or `primary_columns` on the table, or add `where` or
+`where_additional` to the method. The single `primary_column` adds an equality
+parameter to `get`, `update` and `delete`. It remains in the update list unless
+you skip it.
 
 pgxgen checks all schemas after merging method defaults and before writing
 files. An empty `where: {}` or `where_additional: []` clears the corresponding
@@ -107,6 +109,8 @@ Only table-level `update` and `delete` accept `allow_all_rows`. It cannot be
 set in `defaults` and leaves existing filters in place. Generation writes SQL.
 Calling the generated method executes it.
 
+pgxgen groups `where` terms containing `OR` (also MySQL `XOR` and `||`)
+so they cannot override other predicates such as `deleted_at IS NULL`.
 The check confirms a filter is configured. A raw condition such as `1=1`
 still matches every row. Custom CRUD templates must render `{{ .WhereClause }}`
 for writes. pgxgen checks their configuration but does not inspect the
@@ -119,6 +123,53 @@ rendered SQL, handwritten queries or `custom_queries` for selectivity.
   back. Without `returning`, both methods use `:exec`.
 - `batch_create` omits skipped columns and columns with fixed expressions.
   Supply database defaults for those values.
+
+### Composite keys
+
+For a table `user_roles(user_id, role_id, tenant_id, label)` with
+`PRIMARY KEY (user_id, role_id)`, configure both columns explicitly.
+This example also checks which tenant may change a label.
+
+```yaml
+tables:
+  user_roles:
+    primary_columns: [user_id, role_id]
+    crud:
+      methods:
+        get: {}
+        update:
+          skip_columns: [tenant_id]
+          where: {tenant_id: {}}
+        delete: {}
+```
+
+The built-in PostgreSQL update produces
+
+```sql
+UPDATE user_roles SET label=$1
+WHERE user_id=$2 AND role_id=$3 AND tenant_id=$4;
+```
+
+MySQL and SQLite use `?` in the same order. For `get`, `update` and `delete`
+(including soft delete), the predicates match every listed column in YAML
+order, followed by sorted `where` filters and then `where_additional`.
+PostgreSQL reserves explicit parameter numbers first. A repeated automatic
+equality on a key adds no extra argument. Explicit values and other
+operators add conditions without replacing the key comparison.
+
+List each key column once and include at least one. Choose columns that
+uniquely identify a row. pgxgen checks that the columns exist but does
+not infer the key or verify uniqueness in the database. Use only one of
+`primary_column` and `primary_columns`. With the list, inserts can include
+the keys and updates automatically omit them. A key cannot be the soft-delete
+column or have an update `column_values` expression. If the table has only
+keys or all remaining columns are skipped, omit the built-in `update` method.
+
+With `primary_columns`, provide one expression per update `column_values`
+entry. For example, `label: "coalesce(label, 'untitled')"` is valid.
+pgxgen rejects `label: "'new', role_id=42"` and statement separators in
+these expressions. Raw SQL remains trusted input. Use parameters for data
+from callers.
 
 ### Built-in CRUD support
 

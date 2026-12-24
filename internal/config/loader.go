@@ -15,7 +15,8 @@ import (
 
 // versionDetect is used to detect the config version before full parsing.
 type versionDetect struct {
-	Version string `yaml:"version"`
+	Version string    `yaml:"version"`
+	Schemas yaml.Node `yaml:"schemas"`
 }
 
 // LoadV2Config loads and validates a v2 pgxgen config file.
@@ -76,6 +77,9 @@ func decodeV2Config(path string, data []byte) (*V2Config, error) {
 		}
 	}
 
+	if err := checkPrimaryColumnNodes(vd.Schemas); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	// Apply defaults
 	for i := range cfg.Schemas {
 		applySchemaDefaults(&cfg.Schemas[i])
