@@ -13,13 +13,16 @@ import (
 
 const postgresDefaultSchema = "public"
 
-type postgresParser struct{}
+type postgresParser struct {
+	implicitEnums map[*pg.TypeName]string
+	builtins      map[string]bool
+}
 
 func newPostgresParser() *postgresParser {
 	return &postgresParser{}
 }
 
-func (p *postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
+func (p postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 	cat := &catalog.Catalog{
 		DefaultSchema: postgresDefaultSchema,
 		Schemas: []*catalog.Schema{
@@ -27,6 +30,14 @@ func (p *postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 		},
 	}
 
+	// Collect the parsed statements before replay so an enum used before the
+	// first CREATE SCHEMA is still qualified in a multi-schema dump.
+	type migration struct {
+		path       string
+		statements []*pg.RawStmt
+	}
+	migrations := make([]migration, 0, len(files))
+	multiSchema := false
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -38,9 +49,21 @@ func (p *postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 			return nil, fmt.Errorf("parse %s: %w", file, err)
 		}
 
-		for _, stmt := range result.Stmts {
+		migrations = append(migrations, migration{file, result.Stmts})
+		multiSchema = multiSchema || slices.ContainsFunc(result.Stmts, postgresNonPublicObject)
+	}
+
+	viewQueries := make(map[*catalog.View]*pg.Node)
+	for _, m := range migrations {
+		file := m.path
+		for _, stmt := range m.statements {
 			if stmt.Stmt == nil {
 				continue
+			}
+			if multiSchema && len(cat.Schemas[0].Enums) > 0 {
+				if err := p.qualifyPostgresEnums(stmt.Stmt, cat.Schemas[0].Enums); err != nil {
+					return nil, fmt.Errorf("resolve enum in %s: %w", file, err)
+				}
 			}
 			switch n := stmt.Stmt.Node.(type) {
 			case *pg.Node_CreateStmt:
@@ -64,7 +87,9 @@ func (p *postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 			case *pg.Node_CreateExtensionStmt:
 				p.handleCreateExtension(cat, n.CreateExtensionStmt)
 			case *pg.Node_ViewStmt:
-				p.handleCreateView(cat, n.ViewStmt)
+				if view := p.handleCreateView(cat, n.ViewStmt); view != nil {
+					viewQueries[view] = n.ViewStmt.Query
+				}
 			case *pg.Node_RenameStmt:
 				if err := p.handleRename(cat, n.RenameStmt); err != nil {
 					return nil, fmt.Errorf("rename in %s: %w", file, err)
@@ -73,6 +98,9 @@ func (p *postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 		}
 	}
 
+	if err := finishPostgresViews(cat, viewQueries); err != nil {
+		return nil, err
+	}
 	return cat, nil
 }
 
@@ -210,7 +238,7 @@ func (p *postgresParser) convertColumnDef(n *pg.ColumnDef) *catalog.Column {
 	}
 
 	if n.TypeName != nil {
-		col.Type = pgTypeName(n.TypeName)
+		col.Type = p.sourceTypeName(n.TypeName)
 		col.FullType = deparseTypeName(n.TypeName)
 		col.IsArray = len(n.TypeName.ArrayBounds) > 0
 		col.ArrayDims = len(n.TypeName.ArrayBounds)
@@ -464,7 +492,7 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 				for _, col := range table.Columns {
 					if col.Name == def.ColumnDef.Colname {
 						if def.ColumnDef.TypeName != nil {
-							col.Type = pgTypeName(def.ColumnDef.TypeName)
+							col.Type = p.sourceTypeName(def.ColumnDef.TypeName)
 							col.FullType = deparseTypeName(def.ColumnDef.TypeName)
 							col.IsArray = len(def.ColumnDef.TypeName.ArrayBounds) > 0
 							col.ArrayDims = len(def.ColumnDef.TypeName.ArrayBounds)
@@ -611,9 +639,11 @@ func (p *postgresParser) handleDrop(cat *catalog.Catalog, n *pg.DropStmt) {
 	case pg.ObjectType_OBJECT_INDEX:
 		for _, obj := range n.Objects {
 			if list, ok := obj.Node.(*pg.Node_List); ok {
-				_, idxName := pgParseQualifiedName(list.List)
-				// Search all tables for this index
+				schemaName, idxName := pgParseQualifiedName(list.List)
 				for _, s := range cat.Schemas {
+					if s.Name != cmp.Or(schemaName, cat.DefaultSchema) {
+						continue
+					}
 					for _, t := range s.Tables {
 						for i, idx := range t.Indexes {
 							if idx.Name == idxName {
@@ -681,9 +711,9 @@ func (p *postgresParser) findTable(cat *catalog.Catalog, schemaName, tableName s
 	return nil
 }
 
-func (p *postgresParser) handleCreateView(cat *catalog.Catalog, n *pg.ViewStmt) {
+func (p *postgresParser) handleCreateView(cat *catalog.Catalog, n *pg.ViewStmt) *catalog.View {
 	if n == nil || n.View == nil {
-		return
+		return nil
 	}
 
 	schemaName := cmp.Or(n.View.Schemaname, cat.DefaultSchema)
@@ -698,24 +728,22 @@ func (p *postgresParser) handleCreateView(cat *catalog.Catalog, n *pg.ViewStmt) 
 				schema.Views = append(schema.Views[:i], schema.Views[i+1:]...)
 				break
 			}
-			return
+			return nil
 		}
 	}
-
-	// Deparse the query to get raw SQL
-	query := deparseViewQuery(n.Query)
 
 	// Resolve columns from the SELECT statement
 	names := pgViewNames(n.Aliases)
 	columns := viewNames(p.resolveViewColumns(cat, n), names)
 
-	schema.Views = append(schema.Views, &catalog.View{
+	view := &catalog.View{
 		Name:            viewName,
 		Schema:          schemaName,
 		Columns:         columns,
-		Query:           query,
 		ExplicitColumns: names,
-	})
+	}
+	schema.Views = append(schema.Views, view)
+	return view
 }
 
 // resolveViewColumns extracts column names and types from a CREATE VIEW statement.

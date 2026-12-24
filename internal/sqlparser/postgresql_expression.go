@@ -32,7 +32,7 @@ func (p *postgresParser) resolvePostgresExpression(
 		}
 		arg := p.resolvePostgresExpression(cat, n.TypeCast.Arg, fromTables)
 		return &catalog.Column{
-			Type:      pgTypeName(n.TypeCast.TypeName),
+			Type:      p.sourceTypeName(n.TypeCast.TypeName),
 			FullType:  deparseTypeName(n.TypeCast.TypeName),
 			NotNull:   arg.NotNull,
 			IsArray:   len(n.TypeCast.TypeName.ArrayBounds) > 0,

@@ -32,6 +32,7 @@ type Table struct {
 
 // View represents a database view.
 type View struct {
+	DependsOn       []*View // referenced views, in stable query traversal order
 	Name            string
 	Schema          string
 	Columns         []*Column
