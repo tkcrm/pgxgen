@@ -26,14 +26,42 @@ func Prepare(configDir string, s *config.SchemaConfig, dryRun bool) (*PreparedCo
 		if err != nil {
 			return nil, err
 		}
-		_, err = buildEntries(dir, s)
-		return nil, err
+		entries, err := buildEntries(dir, s)
+		if err != nil {
+			return nil, err
+		}
+		return &PreparedConfig{cfg: &sqlcConfig{SQL: entries}, schema: s}, nil
 	}
 	cfg, err := buildSQLCConfig(configDir, s)
 	if err != nil {
 		return nil, err
 	}
 	return &PreparedConfig{cfg: cfg, schema: s}, nil
+}
+
+// Output describes a grouped sqlc package before query compilation.
+// Query-dependent files are owned by the package as a whole.
+type Output struct {
+	Dir   string
+	Files []string
+}
+
+func (p *PreparedConfig) Outputs(configDir string) []Output {
+	outputs := make([]Output, 0, len(p.cfg.SQL))
+	for _, entry := range p.cfg.SQL {
+		// Prepared output paths are relative to the temporary configuration.
+		dir := resolveDir(filepath.Join(configDir, ".pgxgen"), entry.Gen.Go.Out)
+		// Reserve optional batch and copy helpers before compiling any queries.
+		files := []string{"db.go", "batch.go", "copyfrom.go"}
+		if p.schema.Models == nil {
+			files = append(files, "models.go")
+		}
+		if entry.Gen.Go.EmitInterface {
+			files = append(files, "querier.go")
+		}
+		outputs = append(outputs, Output{Dir: dir, Files: files})
+	}
+	return outputs
 }
 
 // CheckQuerySource accepts handwritten SQL as well as files produced before
