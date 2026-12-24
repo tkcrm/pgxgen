@@ -967,8 +967,12 @@ func (p *postgresParser) resolveViewColumns(cat *catalog.Catalog, n *pg.ViewStmt
 					colName = refCol
 				}
 			} else if colName == "" {
-				// Expression without alias — use deparsed expression as name
-				colName = deparseExpr(rt.ResTarget.Val)
+				// PostgreSQL labels a function call with its unqualified name.
+				if parts := rt.ResTarget.Val.GetFuncCall().GetFuncname(); len(parts) > 0 {
+					colName = pgStringVal(parts[len(parts)-1])
+				} else {
+					colName = deparseExpr(rt.ResTarget.Val)
+				}
 			}
 			if resolved := p.resolvePostgresExpression(cat, rt.ResTarget.Val, fromTables); resolved != nil {
 				col = resolved

@@ -54,7 +54,7 @@ func TestSqliteCreateTable(t *testing.T) {
 		name    string
 		notNull bool
 	}{
-		{0, "id", true},       // PRIMARY KEY implies NOT NULL
+		{0, "id", true},       // INTEGER PRIMARY KEY aliases the rowid
 		{1, "username", true}, // explicit NOT NULL
 		{2, "email", false},   // NULL
 		{4, "is_active", true},
@@ -77,8 +77,10 @@ func TestSqliteNotNull(t *testing.T) {
 		CREATE TABLE test (
 			pk_col INTEGER PRIMARY KEY,
 			notnull_col TEXT NOT NULL,
-			nullable_col TEXT,
-			pk_notnull INTEGER PRIMARY KEY NOT NULL
+			nullable_col TEXT
+		);
+		CREATE TABLE explicit (
+			pk_notnull TEXT PRIMARY KEY NOT NULL
 		);
 	`)
 
@@ -99,7 +101,7 @@ func TestSqliteNotNull(t *testing.T) {
 	if table.Columns[2].NotNull {
 		t.Error("nullable column should not be NOT NULL")
 	}
-	if !table.Columns[3].NotNull {
+	if !cat.FindTable("explicit").Columns[0].NotNull {
 		t.Error("PRIMARY KEY NOT NULL should be NOT NULL")
 	}
 }

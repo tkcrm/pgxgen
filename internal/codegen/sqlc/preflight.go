@@ -44,20 +44,9 @@ func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.Tab
 	if err != nil {
 		return nil, fmt.Errorf("resolve config directory: %w", err)
 	}
-	routes, err := queryRoutes(dir, s, tables)
+	routes, err := activeRoutes(dir, s, tables, planned)
 	if err != nil {
 		return nil, err
-	}
-	// An empty default directory declares no package. Do not require a
-	// models import (or a go.mod) until an input actually exists.
-	if len(routes) == 1 && routes[0].optional && len(s.CustomQueries) == 0 {
-		files, err := planned.files(dir, queryPaths{routes[0].source})
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("defaults.queries_dir: %w", err)
-		}
-		if len(files) == 0 {
-			routes = nil
-		}
 	}
 	cfg, err := buildConfig(dir, s, routes, dryRun)
 	if err != nil {
@@ -73,9 +62,29 @@ func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.Tab
 	return &PreparedConfig{cfg: cfg, schema: s, sources: owners, migrations: migrations}, nil
 }
 
+func activeRoutes(dir string, s *config.SchemaConfig, tables []config.TableSettings, planned QueryOverlay) ([]queryRoute, error) {
+	routes, err := queryRoutes(dir, s, tables)
+	if err != nil {
+		return nil, err
+	}
+	// An empty default directory declares no package. Do not require a
+	// models import (or a go.mod) until an input actually exists.
+	if len(routes) == 1 && routes[0].optional && len(s.CustomQueries) == 0 {
+		files, err := planned.files(dir, queryPaths{routes[0].source})
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("defaults.queries_dir: %w", err)
+		}
+		if len(files) == 0 {
+			routes = nil
+		}
+	}
+	return routes, nil
+}
+
 // Output describes a grouped sqlc package before query compilation.
 // Query-dependent files are owned by the package as a whole.
 type Output struct {
+	Name           string
 	Driver         string
 	ParameterLimit int
 	Dir            string
@@ -95,7 +104,7 @@ func (p *PreparedConfig) Outputs(configDir string) []Output {
 		if entry.Gen.Go.EmitInterface {
 			files = append(files, "querier.go")
 		}
-		outputs = append(outputs, Output{Dir: dir, Files: files, Driver: cmp.Or(entry.Gen.Go.SqlPackage, "database/sql"), ParameterLimit: parameterLimit(entry.Gen.Go.QueryParameterLimit)})
+		outputs = append(outputs, Output{Name: entry.Gen.Go.Package, Dir: dir, Files: files, Driver: cmp.Or(entry.Gen.Go.SqlPackage, "database/sql"), ParameterLimit: parameterLimit(entry.Gen.Go.QueryParameterLimit)})
 	}
 	return outputs
 }

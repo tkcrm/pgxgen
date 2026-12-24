@@ -164,7 +164,7 @@ func (r *outputRegistry) sqlcPackages(in *schemaInput, configDir, owner string) 
 		}
 	}
 	for _, pkg := range packages {
-		if err := r.goPackage(pkg.Dir, owner, filepath.Base(pkg.Dir), true); err != nil {
+		if err := r.goPackage(pkg.Dir, owner, pkg.Name, true); err != nil {
 			return err
 		}
 		for _, file := range pkg.Files {

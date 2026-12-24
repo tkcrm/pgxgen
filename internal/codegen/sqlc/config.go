@@ -1,11 +1,20 @@
 package sqlc
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
+	"github.com/tkcrm/pgxgen/internal/gopackage"
 )
 
 // sqlcConfig represents the sqlc.yaml v2 format.
@@ -216,6 +225,10 @@ func buildEntries(dir string, schema *config.SchemaConfig, routes []queryRoute) 
 			continue
 		}
 
+		pkg, err := outputPackage(resolveDir(dir, outputDir))
+		if err != nil {
+			return nil, fmt.Errorf("output_dir %q for %s: %w", outputDir, origin, err)
+		}
 		outputs[out] = source{origin, len(entries)}
 		queries[input] = outputs[out]
 		entry := sqlcSQLEntry{
@@ -224,6 +237,7 @@ func buildEntries(dir string, schema *config.SchemaConfig, routes []queryRoute) 
 			Engine:  schema.Engine,
 			Gen: sqlcGen{
 				Go: sqlcGenGo{
+					Package:                  pkg,
 					Out:                      relFromPgxgenDir(outputDir),
 					SqlPackage:               defaults.SqlPackage,
 					EmitInterface:            defaults.EmitInterface,
@@ -246,6 +260,46 @@ func buildEntries(dir string, schema *config.SchemaConfig, routes []queryRoute) 
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+// Resolve the package before rebasing "." to ".." in .pgxgen and
+// replacing the output directory with the private sqlc staging path.
+func outputPackage(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	// Previous outputs can be stale or damaged. Only use handwritten Go
+	// files to infer the package that the current generation must join.
+	entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
+		if entry.Type()&os.ModeSymlink != 0 {
+			info, err := os.Stat(filepath.Join(dir, entry.Name()))
+			if err != nil || !info.Mode().IsRegular() {
+				return true
+			}
+		} else if !entry.Type().IsRegular() {
+			return true
+		}
+		switch entry.Name() {
+		case "db.go", "batch.go", "copyfrom.go", "models.go", "querier.go", "constants_gen.go":
+		default:
+			if !strings.HasSuffix(entry.Name(), ".sql.go") {
+				return false
+			}
+		}
+		// A handwritten batch.go or models.go is still a package hint.
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, entry.Name()), nil, parser.PackageClauseOnly|parser.ParseComments|parser.SkipObjectResolution)
+		return err != nil || ast.IsGenerated(f)
+	})
+	existing, err := gopackage.Find(dir, entries, "")
+	if err != nil {
+		return "", err
+	}
+	name := cmp.Or(existing, filepath.Base(dir))
+	if !token.IsIdentifier(name) || name == "_" || name == "documentation" {
+		return "", fmt.Errorf("invalid package name %q", name)
+	}
+	return name, nil
 }
 
 // sqlc defaults to one positional argument before introducing a params struct.

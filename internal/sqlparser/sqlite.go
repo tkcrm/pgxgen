@@ -381,8 +381,8 @@ func (ct *sqliteCreateTable) resolveKey(n sqliteparser.ICreate_table_stmtContext
 		typ := n.Column_def(i).Type_name()
 		col.RowIDAlias = !ct.WithoutRowID && !col.PrimaryKeyDesc && len(ct.PrimaryKey.Columns) == 1 &&
 			typ != nil && len(typ.AllName()) == 1 && sqliteIdentifierEqual(sqliteOriginalName(col.Type), "INTEGER")
-		col.SQLiteNullableKey = !col.NotNull && !col.RowIDAlias && !ct.WithoutRowID && !ct.Strict
-		col.NotNull = true // Preserve the existing primary key model mapping.
+		// Ordinary rowid tables allow NULL in non-alias primary key columns.
+		col.NotNull = col.NotNull || col.RowIDAlias || ct.WithoutRowID || ct.Strict
 		if col.RowIDAlias && autoIncrement {
 			col.AutoIncrement = true
 			return nil

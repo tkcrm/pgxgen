@@ -35,35 +35,8 @@ func Generate(schema *config.SchemaConfig, cat *catalog.Catalog) ([]byte, error)
 	if schema.Sqlc != nil {
 		overrides = schema.Sqlc.Overrides
 		defaults = schema.Sqlc.Defaults
-		if schema.Engine == "sqlite" && len(schema.Tables) > 0 {
-			if err := checkSQLiteViews(cat, cfg, naming.Renames(schema.Renames())); err != nil {
-				return nil, err
-			}
-		}
 	}
 	return renderModels(cfg, cat, mapper, opts, overrides, defaults)
-}
-
-// sqlc retains the original column names of an existing SQLite view, while
-// SQLite itself updates the view definition when a base column is renamed.
-func checkSQLiteViews(cat *catalog.Catalog, cfg *config.ModelsConfig, renames naming.Renames) error {
-	for _, schema := range cat.Schemas {
-		for _, view := range schema.Views {
-			if slices.Contains(cfg.SkipTables, view.Name) {
-				continue
-			}
-			for i, old := range view.SQLCColumns {
-				if i < len(view.Columns) {
-					col := view.Columns[i]
-					if renames.Resolve(old) == renames.Resolve(cmp.Or(col.SQLCName, col.Name)) {
-						continue
-					}
-				}
-				return fmt.Errorf("SQLite view %q: sqlc still expects column %q in shared models; use DROP VIEW and CREATE VIEW after RENAME COLUMN in the migration", view.Name, old)
-			}
-		}
-	}
-	return nil
 }
 
 func renderModels(

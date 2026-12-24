@@ -1,6 +1,7 @@
 package sqlc
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,7 +11,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	"github.com/tkcrm/pgxgen/internal/config"
+	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 	"golang.org/x/mod/modfile"
 )
 
@@ -99,4 +102,54 @@ func queryGoType(value any, models *config.ModelsConfig, modelsImport string) an
 	// Keep nested pointer/slice prefixes in front of the package qualifier.
 	spec["type"] = strings.TrimSuffix(name, base) + "models." + base
 	return spec
+}
+
+// CheckViews checks packages still active after selecting queries.
+func (p *PreparedConfig) CheckViews(cat *catalog.Catalog) error {
+	if len(p.cfg.SQL) == 0 {
+		return nil
+	}
+	return checkViews(p.schema, cat)
+}
+
+// CheckStandaloneViews protects existing clients during "generate models".
+// Only inspect routes when a shared model would be incompatible. Standalone
+// model generation does not require complete sqlc inputs or a Go module.
+func CheckStandaloneViews(dir string, s *config.SchemaConfig, cat *catalog.Catalog, planned QueryOverlay) error {
+	issue := checkViews(s, cat)
+	if issue == nil {
+		return nil
+	}
+	routes, err := activeRoutes(dir, s, s.ResolvedTables(), planned)
+	if err != nil || len(routes) == 0 {
+		return err
+	}
+	return issue
+}
+
+// SQLite updates dependent views when renaming a base column, while
+// sqlc retains the original names.
+func checkViews(s *config.SchemaConfig, cat *catalog.Catalog) error {
+	cfg := s.Models
+	if s.Engine != "sqlite" || cfg == nil || s.Sqlc == nil {
+		return nil
+	}
+	renames := naming.Renames(s.Renames())
+	for _, schema := range cat.Schemas {
+		for _, view := range schema.Views {
+			if slices.Contains(cfg.SkipTables, view.Name) {
+				continue
+			}
+			for i, old := range view.SQLCColumns {
+				if i < len(view.Columns) {
+					col := view.Columns[i]
+					if renames.Resolve(old) == renames.Resolve(cmp.Or(col.SQLCName, col.Name)) {
+						continue
+					}
+				}
+				return fmt.Errorf("SQLite view %q: sqlc still expects column %q in shared models; use DROP VIEW and CREATE VIEW after RENAME COLUMN in the migration", view.Name, old)
+			}
+		}
+	}
+	return nil
 }

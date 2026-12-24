@@ -124,9 +124,6 @@ func (s *sqlcStage) init(dir string, cfg sqlcConfig) error {
 		entry := &s.config.SQL[i]
 		entry.Queries = nil
 		opts := &entry.Gen.Go
-		if opts.Package == "" {
-			opts.Package = filepath.Base(opts.Out)
-		}
 		opts.Out = filepath.Join(filepath.Base(s.root.Path), "out", strconv.Itoa(i))
 	}
 	return nil

@@ -26,6 +26,7 @@ const (
 
 type watchDirectory struct {
 	migrations bool
+	roots      map[string]os.FileInfo // configured schema directories sharing this watch
 	files      map[string]inputKind
 	links      map[string]string
 }
@@ -91,13 +92,22 @@ func (inputs watchInputs) add(configDir, path string) error {
 		return err
 	}
 	if info.IsDir() {
-		inputs.directory(resolved).migrations = true
+		dir := inputs.directory(resolved)
+		dir.migrations = true
+		dir.trackRoot(path, info)
 		return nil
 	}
 	if !info.Mode().IsRegular() {
 		return errors.New("expected a regular file or directory")
 	}
 	return inputs.addFile(path, resolved, schemaFile)
+}
+
+func (dir *watchDirectory) trackRoot(path string, info os.FileInfo) {
+	if dir.roots == nil {
+		dir.roots = make(map[string]os.FileInfo)
+	}
+	dir.roots[path] = info
 }
 
 func (inputs watchInputs) addFile(path, resolved string, kind inputKind) error {
@@ -123,6 +133,13 @@ func (inputs watchInputs) addFile(path, resolved string, kind inputKind) error {
 func (inputs watchInputs) eventPath(event fsnotify.Event) string {
 	if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
 		return ""
+	}
+	// Native watches can disappear on rename even if the original
+	// directory returns under its old name before the next poll.
+	if moved := inputs[event.Name]; moved != nil && event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
+		for root := range moved.roots {
+			moved.roots[root] = nil
+		}
 	}
 	parent, name := filepath.Split(event.Name)
 	dir := inputs[filepath.Clean(parent)]
@@ -161,13 +178,17 @@ func sameEntry(left, right string) bool {
 func (inputs watchInputs) withConfig(path string) (watchInputs, error) {
 	next := make(watchInputs)
 	for parent, dir := range inputs {
+		for root := range dir.roots {
+			// Directory replacements can complete at different times. Keep
+			// polling unavailable roots without installing a native watch.
+			if err := next.add("", root); err != nil {
+				next.directory(parent).trackRoot(root, nil)
+			}
+		}
 		// A moved schema directory can no longer be registered. Keep
 		// its siblings and let the next valid config supply its new path.
 		if info, err := os.Stat(parent); err != nil || !info.IsDir() {
 			continue
-		}
-		if dir.migrations {
-			next.directory(parent).migrations = true
 		}
 		for name, kind := range dir.files {
 			if kind != schemaFile {
@@ -186,17 +207,29 @@ func (inputs watchInputs) withConfig(path string) (watchInputs, error) {
 	return next, next.addConfig(path)
 }
 
-func (inputs watchInputs) hasLinks() bool {
+func (inputs watchInputs) needsPoll() bool {
 	for _, dir := range inputs {
-		if len(dir.links) != 0 {
+		if len(dir.links) != 0 || len(dir.roots) != 0 {
 			return true
 		}
 	}
 	return false
 }
 
-func (inputs watchInputs) changedLink() string {
+func (inputs watchInputs) changedPath() string {
 	for _, dir := range inputs {
+		// Watches follow inodes. A link can move to another directory, or
+		// a new directory can take the old one's place at the same path.
+		for path, previous := range dir.roots {
+			info, err := os.Stat(path)
+			if err != nil || !info.IsDir() {
+				dir.roots[path] = nil
+				continue
+			}
+			if previous == nil || !os.SameFile(previous, info) {
+				return path
+			}
+		}
 		for link := range dir.links {
 			if inputs.replaced(link) {
 				return link
