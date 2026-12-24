@@ -483,7 +483,10 @@ func TestSharedModelHandwrittenNullableEnum(t *testing.T) {
 }
 
 func TestSharedModelOverrideModifiers(t *testing.T) {
-	assert.Equal(t, "[]*Code", extractGoType(map[string]any{"type": "Code", "pointer": true, "slice": true}))
+	typ := sqlcFieldType(map[string]any{"type": "Code", "pointer": true, "slice": true})
+	got, err := typ.resolve(&modelImports{})
+	require.NoError(t, err)
+	assert.Equal(t, "[]*Code", got)
 }
 
 func TestConsistentIdentifiers(t *testing.T) {
