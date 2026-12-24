@@ -21,7 +21,7 @@ type cleanupPlan struct {
 	root                  string
 	file                  GenerationResult
 	history               manifest
-	enabled, protected    map[string]bool
+	enabled               map[string]bool
 	claims                map[string]*outputClaims
 	pending               map[string]GenerationResult
 }
@@ -62,7 +62,7 @@ func (c *cleanupPlan) relative(path string) (string, error) {
 }
 
 func (c *cleanupPlan) check(path, dest string, owner artifact) error {
-	if !owner.validName(path) || dest != filepath.Join(c.root, filepath.FromSlash(path)) || c.protected[dest] {
+	if !owner.validName(path) || dest != filepath.Join(c.root, filepath.FromSlash(path)) {
 		return fmt.Errorf("unsafe auto_clean output %q: expected a generated file under the config directory without symlinks", path)
 	}
 	return c.checkClaims(dest)
@@ -81,19 +81,12 @@ func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry 
 			return fmt.Errorf("duplicate schema name %q", name)
 		}
 		seen[name] = true
-		for _, path := range in.files {
-			key, err := outputpath.Resolve("", path)
-			if err != nil {
-				return err
-			}
-			c.protected[key] = true
+	}
+	if len(c.enabled) > 0 {
+		if _, err := registry.file(c.file.Path, "auto_clean manifest"); err != nil {
+			return err
 		}
 	}
-	config, err := outputpath.Resolve(c.configDir, c.configName)
-	if err != nil {
-		return err
-	}
-	c.protected[config] = true
 	for _, path := range slices.Sorted(maps.Keys(c.history.Outputs)) {
 		if err := ctx.Err(); err != nil {
 			return err

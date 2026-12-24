@@ -290,6 +290,22 @@ unresolved PostgreSQL index references and SQLite keys with an explicit
 column equality treats as identical. Confirm that the filter selects the
 intended rows before configuring an explicit alternative.
 
+SQLite key inference rejects `NUMERIC` and `DECIMAL` columns, including
+types with precision and scale. A Go `float64` can round
+`9007199254740995` to `9007199254740996`. Passing that value to a delete
+can remove the neighboring row. Use SQLite `INTEGER` and Go `int64` for
+integer identifiers. This check applies to local and shared models even
+with `sqlc.overrides` or `models.type_overrides`. A type override alone
+cannot guarantee exact storage and retrieval.
+
+For integer keys, pgxgen also rejects `float32` and `float64` overrides
+that apply to a shared field or a sqlc query, including `sql.NullFloat64`,
+`sql.Null[float32]` and `sql.Null[float64]`. Keep the default `int64` mapping
+or select it explicitly. Existing explicit CRUD keys keep their
+behavior. Verify that the driver, generated fields and query parameters
+preserve the exact value when using an explicit key or a custom Go type.
+pgxgen cannot check the conversion logic of custom types.
+
 PostgreSQL queries on an inheritance parent also read or modify child rows.
 The parent key cannot guarantee uniqueness across those rows. Inference
 therefore stops for a parent with active `INHERITS` or `ALTER TABLE ... INHERIT`
@@ -452,10 +468,15 @@ and stop on an empty page. Preserve timestamp precision and keep filters
 fixed between calls. Changes to ordering values between calls may move
 rows across the page boundary.
 
-For SQLite, use `INTEGER NOT NULL` epoch values or fixed-width `TEXT NOT NULL`
-in a single time zone, such as UTC `2020-01-01 00:00:00.000`. Cursor columns
-of type `DATE`, `DATETIME` and `TIMESTAMP` are rejected on SQLite. A driver
-can drop the trailing `.000` when binding a Go `time.Time`, which can repeat
+For SQLite, pgxgen rejects `NUMERIC` and `DECIMAL` anywhere in a cursor,
+even with an explicit CRUD key. Rounding a page boundary can repeat or skip rows.
+The same [type and override rules](#use-the-declared-primary-key) apply
+as for inferred keys.
+
+For SQLite timestamps, use `INTEGER NOT NULL` epoch values or fixed-width
+`TEXT NOT NULL` in a single time zone, such as UTC `2020-01-01 00:00:00.000`.
+Cursor columns of type `DATE`, `DATETIME` and `TIMESTAMP` are rejected on SQLite.
+A driver can drop the trailing `.000` when binding a Go `time.Time`, which can repeat
 or skip rows. SQLite can also allow `NULL` in primary keys on ordinary rowid
 tables. Declare those key columns `NOT NULL` unless they alias the rowid.
 

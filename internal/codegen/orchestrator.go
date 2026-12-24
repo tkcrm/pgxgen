@@ -26,6 +26,7 @@ type GenerateOpts struct {
 type Orchestrator struct {
 	logger     logger.Logger
 	cfg        *config.V2Config
+	configPath string
 	configDir  string
 	configName string
 	renderSQLC func(context.Context, *sqlcgen.PreparedConfig, sqlcgen.QueryOverlay) ([]sqlcgen.File, error)
@@ -36,6 +37,7 @@ func NewOrchestrator(l logger.Logger, cfg *config.V2Config, configPath string) *
 	return &Orchestrator{
 		logger:     l,
 		cfg:        cfg,
+		configPath: configPath,
 		configDir:  filepath.Dir(configPath),
 		configName: filepath.Base(configPath),
 		renderSQLC: sqlcgen.NewGenerator(l, filepath.Dir(configPath)).Render,
@@ -87,6 +89,13 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan) ([]Gene
 		r := PrepareResult(path, content)
 		if err := cleanup.track(stage, schemas, &r); err != nil {
 			return err
+		}
+		// SQLC discovers outputs during compilation. A link can also
+		// change its target between planning and rendering.
+		if r.Action != ActionUnchanged {
+			if err := plan.protected.checkFile(r.dest, r.original, stage); err != nil {
+				return err
+			}
 		}
 		if stage == "crud" {
 			queries[r.dest] = sqlcgen.File{Path: r.Path, Content: r.Content}

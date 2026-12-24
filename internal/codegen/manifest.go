@@ -161,7 +161,7 @@ func (o *Orchestrator) loadCleanup(opts GenerateOpts) (*cleanupPlan, error) {
 	c := &cleanupPlan{
 		configDir: o.configDir, configName: o.configName, opts: opts, root: root, enabled: enabled,
 		history: manifest{Version: 1, Config: o.configName, Outputs: map[string]artifact{}},
-		claims:  map[string]*outputClaims{}, pending: map[string]GenerationResult{}, protected: map[string]bool{},
+		claims:  map[string]*outputClaims{}, pending: map[string]GenerationResult{},
 	}
 	if _, err := c.readClaims(root); err != nil {
 		return nil, err

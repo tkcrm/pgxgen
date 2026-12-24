@@ -21,20 +21,28 @@ type existingOutput struct {
 // The registry is scoped to one invocation. Files have one producer. A sqlc
 // package also owns its directory because it emits a variable set of Go files.
 type outputRegistry struct {
-	existing     map[int64][]existingOutput
-	files, dirs  map[string]string
+	fileRegistry
+	dirs         map[string]string
 	packages     map[string]string
 	models, sqlc map[string]string
 }
 
+type fileRegistry struct {
+	existing map[int64][]existingOutput
+	files    map[string]string
+}
+
+func newFileRegistry() fileRegistry {
+	return fileRegistry{existing: make(map[int64][]existingOutput), files: make(map[string]string)}
+}
+
 func newOutputRegistry() *outputRegistry {
 	return &outputRegistry{
-		existing: make(map[int64][]existingOutput),
-		files:    make(map[string]string),
-		dirs:     make(map[string]string),
-		packages: make(map[string]string),
-		models:   make(map[string]string),
-		sqlc:     make(map[string]string),
+		fileRegistry: newFileRegistry(),
+		dirs:         make(map[string]string),
+		packages:     make(map[string]string),
+		models:       make(map[string]string),
+		sqlc:         make(map[string]string),
 	}
 }
 
@@ -64,34 +72,48 @@ func (r *outputRegistry) file(path, owner string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve %s output %q: %w", owner, path, err)
 	}
-	if prev := r.files[dest]; prev != "" {
-		return "", outputConflict(dest, prev, owner)
-	}
 	if prev := r.dirs[dest]; prev != "" {
 		return "", outputConflict(dest, prev, owner)
 	}
-	if info, err := os.Stat(dest); err == nil {
+	info, err := os.Stat(dest)
+	if err == nil {
 		if info.IsDir() {
 			return "", fmt.Errorf("%s output %q is a directory", owner, dest)
 		}
-		if err := r.checkAlias(dest, info, owner); err != nil {
-			return "", err
-		}
-		size := info.Size()
-		r.existing[size] = append(r.existing[size], existingOutput{path: dest, info: info})
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("inspect %s output %q: %w", owner, dest, err)
+	}
+	if err := r.checkFile(dest, info, owner); err != nil {
+		return "", err
 	}
 	if err := r.directory(filepath.Dir(dest), owner); err != nil {
 		return "", err
 	}
-	r.files[dest] = owner
+	r.record(dest, info, owner)
 	return dest, nil
+}
+
+func (r fileRegistry) record(dest string, info os.FileInfo, owner string) {
+	r.files[dest] = owner
+	if info != nil {
+		size := info.Size()
+		r.existing[size] = append(r.existing[size], existingOutput{path: dest, info: info})
+	}
+}
+
+func (r fileRegistry) checkFile(dest string, info os.FileInfo, owner string) error {
+	if prev := r.files[dest]; prev != "" {
+		return outputConflict(dest, prev, owner)
+	}
+	if info != nil {
+		return r.checkAlias(dest, info, owner)
+	}
+	return nil
 }
 
 // Hard links have distinct normalized paths. Compare only files of
 // equal size to avoid scanning unrelated outputs on a repeated run.
-func (r *outputRegistry) checkAlias(dest string, info os.FileInfo, owner string) error {
+func (r fileRegistry) checkAlias(dest string, info os.FileInfo, owner string) error {
 	for _, previous := range r.existing[info.Size()] {
 		if previous.path != dest && os.SameFile(info, previous.info) {
 			return fmt.Errorf("output %q for %s is the same file as %q for %s", dest, owner, previous.path, r.files[previous.path])
@@ -164,11 +186,27 @@ func (r *outputRegistry) checkSQLCQueries() error {
 		if err != nil {
 			return fmt.Errorf("inspect %s outputs: %w", r.sqlc[dir], err)
 		}
+		seen := make(map[string]bool)
 		for _, entry := range entries {
-			if strings.HasSuffix(entry.Name(), ".sql.go") {
-				if _, err := r.file(filepath.Join(dir, entry.Name()), r.sqlc[dir]); err != nil {
-					return err
+			// On a case-insensitive volume a mixed-case suffix can
+			// name the very file sqlc will write. Probe its spelling.
+			const suffix = ".sql.go"
+			name := entry.Name()
+			if len(name) < len(suffix) || !strings.EqualFold(name[len(name)-len(suffix):], suffix) {
+				continue
+			}
+			path := filepath.Join(dir, name[:len(name)-len(suffix)]+suffix)
+			if seen[path] {
+				continue
+			}
+			if !strings.HasSuffix(name, suffix) {
+				if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+					continue
 				}
+			}
+			seen[path] = true
+			if _, err := r.file(path, r.sqlc[dir]); err != nil {
+				return err
 			}
 		}
 	}

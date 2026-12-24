@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/tkcrm/pgxgen/internal/codegen/constants"
 	"github.com/tkcrm/pgxgen/internal/codegen/crud"
+	"github.com/tkcrm/pgxgen/internal/codegen/models"
 	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	sqlcgen "github.com/tkcrm/pgxgen/internal/codegen/sqlc"
 	"github.com/tkcrm/pgxgen/internal/config"
@@ -105,6 +107,11 @@ func (o *Orchestrator) validateTable(in *schemaInput, settings config.TableSetti
 
 	sqlc := s.Sqlc != nil && opts.includes("sqlc")
 	methods := t.Crud != nil && len(t.Crud.Methods) > 0 && opts.includes("crud")
+	if s.Engine == "sqlite" {
+		if err := validateSQLiteKeyOverrides(s, settings, table, methods); err != nil {
+			return err
+		}
+	}
 	queries := settings.QueriesDir
 	if methods {
 		if err := o.checkDirectory("queries_dir", queries); err != nil {
@@ -148,6 +155,33 @@ func (o *Orchestrator) validateTable(in *schemaInput, settings config.TableSetti
 			}
 			if err := o.validateBatchCreate(s, key, method, gen); err != nil {
 				return fmt.Errorf("crud.methods.batch_create: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func validateSQLiteKeyOverrides(s *config.SchemaConfig, settings config.TableSettings, table *catalog.Table, methods bool) error {
+	var cursor []string
+	if methods {
+		if find := s.Tables[settings.Key].Crud.Methods["find"]; find != nil && find.Cursor != nil {
+			cursor = find.Cursor.Columns
+		}
+	}
+	for _, col := range table.Columns {
+		var field string
+		switch {
+		case settings.InferPrimaryKey && col.IsPrimary:
+			field = "infer_primary_key"
+		case slices.Contains(cursor, col.Name):
+			field = "crud.methods.find.cursor"
+		default:
+			continue
+		}
+		// SQLite assigns integer affinity to declarations containing INT.
+		if strings.Contains(strings.ToUpper(col.Type), "INT") {
+			if typ := models.SQLiteFloatOverride(s, table, col); typ != "" {
+				return fmt.Errorf("%s: SQLite column %q can lose precision with the %s override. Use int64 for integer keys", field, col.Name, typ)
 			}
 		}
 	}
