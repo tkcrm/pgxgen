@@ -239,6 +239,31 @@ func (o *Orchestrator) validateTable(in *schemaInput, key string, columns []stri
 		if err := gen.ValidateMethods(key, in.catalog.FindTable(key).Schema, t, defaults, columns); err != nil {
 			return err
 		}
+		if _, enabled := t.Crud.Methods["batch_create"]; enabled && sqlc {
+			if err := o.validateBatchCreate(s, key, columns, gen, defaults); err != nil {
+				return fmt.Errorf("crud.methods.batch_create: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func (o *Orchestrator) validateBatchCreate(s *config.SchemaConfig, key string, columns []string, gen *crud.Generator, defaults *config.CrudDefaultsConfig) error {
+	driverErr := sqlcgen.CheckBatchDriver(s)
+	if driverErr == nil || o.crudTemplateDir() == "" {
+		return driverErr
+	}
+	// A custom template may implement a batch insert with :exec. Render
+	// only that method to check its actual annotation before any writes.
+	t := s.Tables[key]
+	t.Crud = &config.TableCrudConfig{Methods: map[string]*config.MethodConfig{"batch_create": t.Crud.Methods["batch_create"]}}
+	parts := config.ParseTableKey(key)
+	data, err := gen.GenerateTable(parts.SQLTableName(), parts.GoName(), t, defaults, columns, make(naming.Scope))
+	if err != nil {
+		return err
+	}
+	if sqlcgen.UsesCopyFrom(string(data), s.Engine) {
+		return driverErr
 	}
 	return nil
 }

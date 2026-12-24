@@ -116,10 +116,27 @@ rendered SQL, handwritten queries or `custom_queries` for selectivity.
 - `returning: "*"` or a column list on PostgreSQL and SQLite adds
   `RETURNING` and selects `:one`. MySQL uses `:exec`.
 - `batch_create` omits skipped columns and columns with fixed expressions.
-  Supply database defaults for those values. For full Go generation use
-  PostgreSQL with pgx. On MySQL, `pgxgen generate crud` can emit SQL, but
-  embedded sqlc needs a MySQL driver setting that pgxgen does not expose
-  for `:copyfrom`. SQLite rejects this method.
+  Supply database defaults for those values.
+
+### Batch inserts
+
+The built-in `batch_create` template uses sqlc's `:copyfrom` command.
+Leave at least one column outside `skip_columns` and `column_values`
+for the batch data. This requirement also applies to SQL-only output.
+With `sqlc` enabled, `validate`, `generate --dry-run` and full generation
+check the driver before writing any files.
+
+- **PostgreSQL** requires `sqlc.defaults.sql_package: pgx/v5` or `pgx/v4`.
+  Omitting it selects `database/sql`. Setting `models.sql_package` alone
+  does not change the query driver.
+- **MySQL** requires `sql_driver: github.com/go-sql-driver/mysql` for
+  `:copyfrom`. pgxgen does not expose this option. A custom batch template
+  using `:exec` can generate Go without `:copyfrom`.
+- **SQLite** does not support `batch_create`, even for SQL-only output.
+
+For PostgreSQL and MySQL, `pgxgen generate crud` writes the SQL without
+running sqlc. You can also omit the `sqlc` section to disable Go query
+generation for that schema.
 
 ### PostgreSQL parameters
 

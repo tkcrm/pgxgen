@@ -132,7 +132,7 @@ func queryNames(sql string, dialect lexer.Dialect) []string {
 	}
 	var names []string
 	for _, stmt := range statements {
-		if name := annotationName(stmt, dialect); name != "" {
+		if name, _ := annotation(stmt, dialect); name != "" {
 			names = append(names, name)
 		}
 	}
@@ -141,7 +141,7 @@ func queryNames(sql string, dialect lexer.Dialect) []string {
 
 // sqlc reads annotations one line at a time, starting at the first column.
 // Words from separate lines of a block comment cannot form a declaration.
-func annotationName(stmt string, dialect lexer.Dialect) string {
+func annotation(stmt string, dialect lexer.Dialect) (string, string) {
 	for line := range strings.SplitSeq(stmt, "\n") {
 		hash := dialect == lexer.DialectMySQL && strings.HasPrefix(line, "# name: ")
 		if !hash && !strings.HasPrefix(line, "-- name: ") && !strings.HasPrefix(line, "/* name: ") {
@@ -151,9 +151,30 @@ func annotationName(stmt string, dialect lexer.Dialect) string {
 		if fields[0] == "/*" {
 			fields = fields[:len(fields)-1]
 		}
-		if len(fields) == 4 && strings.HasPrefix(fields[3], ":") {
-			return fields[2]
+		if len(fields) != 4 {
+			continue
+		}
+		command := strings.TrimSpace(fields[3])
+		if strings.HasPrefix(command, ":") {
+			return fields[2], command
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// UsesCopyFrom checks a rendered custom batch template, where the author
+// can replace the built-in :copyfrom annotation with an ordinary :exec.
+func UsesCopyFrom(sql, engine string) bool {
+	dialect := lexer.Dialect(engine)
+	statements, err := lexer.Statements(sql, dialect)
+	if err != nil {
+		// Leave SQL syntax errors to sqlc, but still check the leading annotation.
+		statements = []string{sql}
+	}
+	for _, stmt := range statements {
+		if _, cmd := annotation(stmt, dialect); cmd == ":copyfrom" {
+			return true
+		}
+	}
+	return false
 }

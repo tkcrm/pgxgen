@@ -1,6 +1,7 @@
 package sqlc
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -93,4 +94,20 @@ func CheckQuerySource(configDir, source string, planned map[string]bool) error {
 		return nil
 	}
 	return fmt.Errorf("no SQL queries found or planned for %q", source)
+}
+
+// CheckBatchDriver uses the same sqlc defaults as the Go package builder.
+// An omitted sql_package selects database/sql, independently of models.
+func CheckBatchDriver(schema *config.SchemaConfig) error {
+	pkg := cmp.Or(getDefaults(schema).SqlPackage, "database/sql")
+	switch schema.Engine {
+	case "postgresql":
+		if pkg == "pgx/v4" || pkg == "pgx/v5" {
+			return nil
+		}
+		return fmt.Errorf("PostgreSQL :copyfrom requires sqlc.defaults.sql_package pgx/v4 or pgx/v5 (got %q). Use pgxgen generate crud for SQL only", pkg)
+	case "mysql":
+		return fmt.Errorf("MySQL :copyfrom requires sql_driver github.com/go-sql-driver/mysql, unavailable in pgxgen (sqlc.defaults.sql_package %q). Use pgxgen generate crud for SQL only", pkg)
+	}
+	return nil
 }
