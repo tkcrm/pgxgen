@@ -26,7 +26,7 @@ import (
 type schemaInput struct {
 	schema      *config.SchemaConfig
 	catalog     *catalog.Catalog
-	files       int
+	files       []string
 	modelPath   string
 	queryScopes map[string]naming.Scope
 	crudPaths   map[string]string
@@ -41,7 +41,7 @@ func (o *Orchestrator) Validate() error {
 		return err
 	}
 	for _, in := range plan.inputs {
-		o.logger.Infof("schema %q: valid (%d tables, %d SQL files)", in.schema.Name, len(in.schema.Tables), in.files)
+		o.logger.Infof("schema %q: valid (%d tables, %d SQL files)", in.schema.Name, len(in.schema.Tables), len(in.files))
 	}
 	return nil
 }
@@ -61,6 +61,10 @@ func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
 		return name
 	})
 
+	cleanup, err := o.loadCleanup(opts)
+	if err != nil {
+		return nil, err
+	}
 	outputs := newOutputRegistry()
 	var constGen constants.Generator
 	planned := make(map[string]bool)
@@ -127,15 +131,17 @@ func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
 			}
 		}
 		if selected.Sqlc != nil {
-			checked := make(map[string]bool)
-			for _, key := range slices.Sorted(maps.Keys(s.Tables)) {
-				source := s.ResolveQueriesDir(key)
-				if checked[source] {
-					continue
-				}
-				checked[source] = true
-				if err := sqlcgen.CheckQuerySource(o.configDir, source, planned); err != nil {
-					return nil, fmt.Errorf("schema %q: table %q: queries_dir: %w", s.Name, key, err)
+			if cleanup == nil {
+				checked := make(map[string]bool)
+				for _, key := range slices.Sorted(maps.Keys(s.Tables)) {
+					source := s.ResolveQueriesDir(key)
+					if checked[source] {
+						continue
+					}
+					checked[source] = true
+					if err := sqlcgen.CheckQuerySource(o.configDir, source, planned); err != nil {
+						return nil, fmt.Errorf("schema %q: table %q: queries_dir: %w", s.Name, key, err)
+					}
 				}
 			}
 			input.sqlc, err = sqlcgen.Prepare(o.configDir, s, opts.DryRun)
@@ -153,14 +159,19 @@ func (o *Orchestrator) prepare(opts GenerateOpts) (*generationPlan, error) {
 		return nil, err
 	}
 	for _, file := range files {
-		if _, err := outputs.file(file.Path, "constants for schemas ["+file.Schemas+"]"); err != nil {
+		if _, err := outputs.file(file.Path, "constants for schemas ["+strings.Join(file.Schemas, ", ")+"]"); err != nil {
 			return nil, err
 		}
 	}
 	if err := outputs.checkSQLCQueries(); err != nil {
 		return nil, err
 	}
-	return &generationPlan{inputs: inputs, constants: files}, nil
+	if cleanup != nil {
+		if err := cleanup.plan(inputs, outputs); err != nil {
+			return nil, fmt.Errorf("auto_clean: %w", err)
+		}
+	}
+	return &generationPlan{inputs: inputs, constants: files, cleanup: cleanup}, nil
 }
 
 func (o *Orchestrator) validateSchema(in *schemaInput, check *validator.Validate, opts GenerateOpts) error {

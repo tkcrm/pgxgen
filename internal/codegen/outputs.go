@@ -77,14 +77,10 @@ func (r *outputRegistry) file(path, owner string) (string, error) {
 		if info.IsDir() {
 			return "", fmt.Errorf("%s output %q is a directory", owner, dest)
 		}
-		// Hard links have distinct normalized paths. Compare only files of
-		// equal size to avoid scanning unrelated outputs on a repeated run.
-		size := info.Size()
-		for _, previous := range r.existing[size] {
-			if os.SameFile(info, previous.info) {
-				return "", fmt.Errorf("output %q for %s is the same file as %q for %s", dest, owner, previous.path, r.files[previous.path])
-			}
+		if err := r.checkAlias(dest, info, owner); err != nil {
+			return "", err
 		}
+		size := info.Size()
 		r.existing[size] = append(r.existing[size], existingOutput{path: dest, info: info})
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("inspect %s output %q: %w", owner, dest, err)
@@ -94,6 +90,17 @@ func (r *outputRegistry) file(path, owner string) (string, error) {
 	}
 	r.files[dest] = owner
 	return dest, nil
+}
+
+// Hard links have distinct normalized paths. Compare only files of
+// equal size to avoid scanning unrelated outputs on a repeated run.
+func (r *outputRegistry) checkAlias(dest string, info os.FileInfo, owner string) error {
+	for _, previous := range r.existing[info.Size()] {
+		if previous.path != dest && os.SameFile(info, previous.info) {
+			return fmt.Errorf("output %q for %s is the same file as %q for %s", dest, owner, previous.path, r.files[previous.path])
+		}
+	}
+	return nil
 }
 
 func (r *outputRegistry) queries(input *schemaInput, origin string, planned map[string]bool) error {
@@ -208,4 +215,5 @@ func (r *outputRegistry) goPackage(path, owner, name string, sqlc bool) error {
 type generationPlan struct {
 	inputs    []*schemaInput
 	constants []constants.File
+	cleanup   *cleanupPlan
 }

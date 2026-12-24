@@ -43,7 +43,9 @@ Go module or a Go output directory. With `sqlc` enabled, full generation needs
 a query path and a Go output directory for each configured table. For
 handwritten SQL alone, `queries_dir` can also name a file or glob. Each
 source must contain SQL or receive a query from CRUD or `custom_queries`
-before sqlc runs. Output directories may be created during generation.
+before sqlc runs. With automatic cleanup enabled,
+a previously managed source can become empty when its last generated
+query is removed. Output directories may be created during generation.
 
 CRUD checks include method names, skipped columns, keys in `column_values`,
 and simple column references in `where`, `order.by` and `returning`. SQL
@@ -68,6 +70,14 @@ For full generation, sqlc compiles the new queries together with handwritten
 SQL in a private workspace. pgxgen waits for every schema to succeed before
 publishing any generated SQL or Go files. Unchanged files keep their timestamps.
 
+With `defaults.crud.auto_clean: true`, `generate --dry-run` lists obsolete
+tracked files with `---`. It estimates sqlc filenames from annotations,
+skips compilation and leaves the project and ownership history unchanged.
+The first successful run records outputs without deleting legacy files.
+Back up existing projects and move only known generated outputs aside
+before enabling cleanup. Even identical untracked files at output paths
+block generation. Leave handwritten files in place.
+
 Before replacing files, pgxgen prepares new content and backups in private
 `.pgxgen-write-*` directories beside the destinations. Each file is replaced
 separately. A write failure or cancellation triggers rollback in reverse
@@ -87,6 +97,7 @@ verifying the project.
 | `<table>_gen.sql`, `custom_<name>_gen.sql` | Resolved query directory |
 | `models.go` or `models.output_file_name` | `models.output_dir` |
 | Temporary sqlc config | `.pgxgen/sqlc-run-*.yaml` beside the config, removed after the run |
+| Optional ownership manifest | `.pgxgen/outputs-<config-id>.json` with `defaults.crud.auto_clean: true` |
 | Optional sqlc snapshot | `.pgxgen/sqlc-<schema>-<digest>.yaml` with `sqlc.keep_generated_config: true` |
 | `db.go`, `*.sql.go`, optional `querier.go` | Resolved Go output directory |
 | `constants_gen.go` | Resolved Go output directory |

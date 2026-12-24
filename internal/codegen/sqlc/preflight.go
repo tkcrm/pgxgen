@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
 )
 
@@ -88,7 +89,7 @@ func CheckQuerySource(configDir, source string, planned map[string]bool) error {
 			}
 		}
 	}
-	files, err := queryFiles(configDir, queryPaths{source})
+	files, err := QueryFiles(configDir, source)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -111,5 +112,66 @@ func CheckBatchDriver(schema *config.SchemaConfig) error {
 	case "mysql":
 		return fmt.Errorf("MySQL :copyfrom requires sql_driver github.com/go-sql-driver/mysql, unavailable in pgxgen (sqlc.defaults.sql_package %q). Use pgxgen generate crud for SQL only", pkg)
 	}
+	return nil
+}
+
+// SelectQueries freezes the input list before sqlc starts. A source may
+// become empty only if it previously selected managed SQL. Remember removed
+// paths separately so a handwritten replacement always remains visible.
+func (p *PreparedConfig) SelectQueries(configDir string, planned, removed QueryOverlay, stale map[string]bool, checkAlias func(string, os.FileInfo, string) error) error {
+	dir, err := filepath.Abs(filepath.Join(configDir, ".pgxgen"))
+	if err != nil {
+		return err
+	}
+	entries := p.cfg.SQL[:0]
+	for _, entry := range p.cfg.SQL {
+		for _, source := range entry.Queries {
+			files, err := planned.files(dir, queryPaths{source})
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if len(files) == 0 {
+				matches, err := removed.match(resolveDir(dir, source), false)
+				if err != nil {
+					return err
+				}
+				if len(matches) == 0 {
+					return fmt.Errorf("no SQL queries found or planned for %q", source)
+				}
+			}
+			for _, file := range files {
+				dest, err := outputpath.Resolve("", file)
+				if err != nil {
+					return err
+				}
+				if stale[dest] {
+					// An input alias would be left dangling after cleanup.
+					info, err := os.Lstat(file)
+					if err != nil {
+						return err
+					}
+					if info.Mode()&os.ModeSymlink != 0 {
+						return fmt.Errorf("sqlc input %q links to obsolete output %q", file, dest)
+					}
+					continue
+				}
+				if _, generated := planned[dest]; !generated {
+					info, err := os.Stat(dest)
+					if err != nil {
+						return err
+					}
+					if err := checkAlias(dest, info, "sqlc input"); err != nil {
+						return err
+					}
+				}
+				entry.selected = append(entry.selected, file)
+			}
+		}
+		if len(entry.selected) == 0 {
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	p.cfg.SQL = entries
 	return nil
 }
