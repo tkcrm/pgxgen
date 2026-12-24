@@ -234,20 +234,24 @@ Use `database/sql` for MySQL and SQLite. For PostgreSQL keep the driver
 consistent in both sections. A table can override the parameter limit with
 `tables.users.sqlc.query_parameter_limit`.
 
-Each sqlc run uses a private temporary YAML file under `.pgxgen/` beside the
-project config. During generation, `.pgxgen/stage-*/` holds the generated
-SQL inputs and sqlc output. Module discovery, templates and model imports
-still use the original project paths. pgxgen removes the temporary YAML and
-workspace on success or failure and preserves existing files, including
-`.pgxgen/sqlc.yaml` and your templates. Pressing Ctrl+C during `generate`,
-`generate all` or `watch` cancels the sqlc subprocess and waits for cleanup.
+During generation and watch, sqlc uses a private temporary YAML file under
+`.pgxgen/` beside the project config. The `.pgxgen/stage-*/` directory holds
+the generated SQL inputs and sqlc output. Module discovery, templates and
+model imports still use the original project paths. pgxgen removes the
+temporary YAML and workspace on success or failure and preserves existing
+files, including `.pgxgen/sqlc.yaml` and your templates. Pressing Ctrl+C
+during `generate`, `generate all` or `watch` cancels the sqlc subprocess
+and waits for cleanup.
 A forced process termination can leave temporary files behind.
 
-Set `sqlc.keep_generated_config: true` to save a snapshot before sqlc runs,
-including when compilation fails. The snapshot uses the final project
-paths. After a failed run, those paths may still contain the previous
-generation. This independent copy requires a filesystem that supports
-hard links. pgxgen prints the path
+Both `generate --dry-run` and `check` run sqlc in a temporary directory
+outside the project and never save diagnostic snapshots.
+
+For generation and watch, set `sqlc.keep_generated_config: true` to save a
+snapshot before sqlc runs, including when compilation fails. The snapshot
+uses the final project paths. After a failed run, those paths may still
+contain the previous generation. This independent copy requires a
+filesystem that supports hard links. pgxgen prints the path
 `.pgxgen/sqlc-<schema>-<digest>.yaml`. The label keeps up to 48 characters,
 replacing everything except ASCII letters, digits and hyphens with underscores.
 The digest identifies the full schema name and config contents. Repeated runs
@@ -391,8 +395,8 @@ you can point `schema_dir` directly at that file instead.
    This run deletes nothing. Compare the results with your backup.
 4. Change methods, tables or output directories. Run
    `pgxgen generate --dry-run` again. Lines starting with `---` identify
-   planned deletions. The preview uses query annotations to predict sqlc
-   filenames. Only a full run compiles the queries.
+   planned deletions. The preview compiles queries and includes changes to
+   sqlc output and the ownership manifest.
 5. Run `pgxgen generate` to apply the changes. pgxgen excludes obsolete SQL
    from compilation, rebuilds packages with remaining handwritten queries
    and skips empty packages. It removes unchanged, tracked SQL and Go files

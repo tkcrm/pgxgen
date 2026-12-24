@@ -216,7 +216,7 @@ func (r *outputRegistry) checkSQLCQueries() error {
 			}
 			seen[path] = true
 			// This namespace includes unrelated files. Check ownership
-			// only for outputs selected by preview or compilation.
+			// only for files emitted by sqlc.
 			if _, err := r.reserve(path, r.sqlc[dir]); err != nil {
 				return err
 			}

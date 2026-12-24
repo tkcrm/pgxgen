@@ -58,7 +58,7 @@ func (g *Generator) RenderCheck(ctx context.Context, prepared *PreparedConfig, q
 			return nil, err
 		}
 		if os.SameFile(root, info) {
-			return nil, fmt.Errorf("check requires a temporary directory outside the project, got %q", parent)
+			return nil, fmt.Errorf("read-only sqlc requires a temporary directory outside the project, got %q", parent)
 		}
 		if filepath.Dir(base) == base {
 			break

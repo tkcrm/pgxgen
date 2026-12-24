@@ -23,7 +23,6 @@ type cleanupPlan struct {
 	history               manifest
 	enabled               map[string]bool
 	claims                map[string]*outputClaims
-	foreign               bool
 	pending               map[string]GenerationResult
 }
 
@@ -146,26 +145,6 @@ func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry 
 	return c.checkQueryAliases(ctx, inputs, stale)
 }
 
-func (c *cleanupPlan) preview(ctx context.Context, in *schemaInput, queries sqlcgen.QueryOverlay) error {
-	if !c.managesOutputs() && !c.foreign {
-		return nil
-	}
-	files, err := in.sqlc.PreviewOutputs(ctx, c.configDir, queries)
-	if err != nil {
-		return err
-	}
-	for _, output := range files {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		r := PrepareResult(output, nil)
-		if err := c.track("sqlc", []string{in.schema.Name}, &r); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (c *cleanupPlan) track(stage string, schemas []string, r *GenerationResult) error {
 	if r.readErr != nil {
 		return r.readErr
@@ -213,10 +192,7 @@ func (c *cleanupPlan) track(stage string, schemas []string, r *GenerationResult)
 			return fmt.Errorf("auto_clean output %q changed during generation", path)
 		}
 	}
-	if stage == "sqlc" && c.opts.DryRun {
-		delete(c.pending, path)
-		return nil
-	}
+
 	if stage == "crud" && !bytes.HasSuffix(r.Content, []byte(queryFooter)) {
 		r.setContent(append(r.Content, queryFooter...))
 	}
@@ -230,7 +206,7 @@ func (c *cleanupPlan) track(stage string, schemas []string, r *GenerationResult)
 }
 
 // Publish ownership last, inside the same rollback boundary as the files.
-func (c *cleanupPlan) finish(results []GenerationResult, dry bool) ([]GenerationResult, error) {
+func (c *cleanupPlan) finish(results []GenerationResult) ([]GenerationResult, error) {
 	for _, path := range slices.Sorted(maps.Keys(c.pending)) {
 		item := c.history.Outputs[path]
 		r := c.pending[path]
@@ -245,7 +221,7 @@ func (c *cleanupPlan) finish(results []GenerationResult, dry bool) ([]Generation
 			delete(c.history.Outputs, path)
 		}
 	}
-	if dry || len(c.enabled) == 0 {
+	if len(c.enabled) == 0 {
 		return results, nil
 	}
 	data, err := c.history.encode()

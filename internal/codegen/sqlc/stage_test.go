@@ -15,7 +15,7 @@ func TestRenderPreservesReplacements(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			root, s := sqlcProject(t, "id")
 			g := NewGenerator(logger.New(), root)
-			cfg, err := Prepare(root, s, false)
+			cfg, err := Prepare(root, s)
 			require.NoError(t, err)
 			var user string
 			g.invoke = func(_ context.Context, path string) error {

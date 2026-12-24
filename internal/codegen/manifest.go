@@ -344,7 +344,6 @@ func (c *cleanupPlan) readClaims(root string) (*outputClaims, error) {
 				continue
 			}
 			dest := filepath.Join(root, filepath.FromSlash(path))
-			c.foreign = true
 			info, err := claimInfo(root, path)
 			if err != nil {
 				return nil, err

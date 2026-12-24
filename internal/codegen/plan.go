@@ -30,7 +30,7 @@ type generationPlan struct {
 	owners, packages map[string]string // physical file or directory -> owner or package name
 	protected        fileRegistry
 	cleanup          *cleanupPlan
-	dryRun, debug    bool
+	debug            bool
 }
 
 type generationStep struct {
@@ -79,7 +79,7 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 	if err != nil {
 		return nil, err
 	}
-	plan := &generationPlan{cleanup: cleanup, dryRun: opts.DryRun, debug: opts.Debug}
+	plan := &generationPlan{cleanup: cleanup, debug: opts.Debug}
 	outputs := newOutputRegistry(cleanup)
 	var constGen constants.Generator
 	planned := make(sqlcgen.QueryOverlay)
@@ -167,7 +167,7 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		input.sqlc, err = sqlcgen.PrepareTables(o.configDir, input.schema, input.tables, opts.DryRun, planned, input.files)
+		input.sqlc, err = sqlcgen.PrepareTables(o.configDir, input.schema, input.tables, opts.routesOnly, planned, input.files)
 		if err != nil {
 			return nil, fmt.Errorf("schema %q: sqlc: %w", input.schema.Name, err)
 		}
@@ -247,7 +247,9 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 		if err := input.sqlc.CheckViews(input.catalog); err != nil {
 			return nil, fmt.Errorf("schema %q: sqlc: %w", input.schema.Name, err)
 		}
-		plan.steps = append(plan.steps, generationStep{stage: "sqlc", input: input})
+		if !opts.routesOnly {
+			plan.steps = append(plan.steps, generationStep{stage: "sqlc", input: input})
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

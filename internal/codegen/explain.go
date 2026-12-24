@@ -20,7 +20,7 @@ func (o *Orchestrator) Explain(ctx context.Context, target string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	plan, err := o.prepare(ctx, GenerateOpts{DryRun: preview, checking: true})
+	plan, err := o.prepare(ctx, GenerateOpts{routesOnly: preview, checking: true})
 	if err != nil {
 		return "", err
 	}

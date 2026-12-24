@@ -89,13 +89,13 @@ func buildSQLCConfig(configDir string, schema *config.SchemaConfig) (*sqlcConfig
 	return prepared.cfg, nil
 }
 
-func buildConfig(dir string, schema *config.SchemaConfig, routes []queryRoute, dryRun bool) (*sqlcConfig, error) {
+func buildConfig(dir string, schema *config.SchemaConfig, routes []queryRoute, routesOnly bool) (*sqlcConfig, error) {
 	entries, err := buildEntries(dir, schema, routes)
 	if err != nil {
 		return nil, err
 	}
 	cfg := &sqlcConfig{Version: "2", SQL: entries}
-	if dryRun || len(cfg.SQL) == 0 {
+	if routesOnly || len(cfg.SQL) == 0 {
 		return cfg, nil
 	}
 	var modelsImport string

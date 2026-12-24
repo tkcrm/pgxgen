@@ -16,19 +16,21 @@ import (
 	"github.com/tkcrm/pgxgen/internal/cli"
 )
 
-func TestCheckInterrupt(t *testing.T)    { testInterrupt(t, "check", true) }
-func TestGenerateInterrupt(t *testing.T) { testInterrupt(t, "generate", false) }
-func TestWatchInterrupt(t *testing.T)    { testInterrupt(t, "watch", false) }
+func TestCheckInterrupt(t *testing.T)          { testInterrupt(t, "check", true) }
+func TestGenerateInterrupt(t *testing.T)       { testInterrupt(t, "generate", false) }
+func TestGenerateDryRunInterrupt(t *testing.T) { testInterrupt(t, "generate --dry-run", true) }
+func TestWatchInterrupt(t *testing.T)          { testInterrupt(t, "watch", false) }
 
 func TestWatchAutoCleanInterrupt(t *testing.T) { testInterrupt(t, "watch", true) }
 
 func testInterrupt(t *testing.T, command string, autoClean bool) {
 	t.Helper()
 	if os.Getenv("PGXGEN_TEST_INTERRUPT") == "child" {
-		args := []string{"pgxgen", command}
+		args := []string{"pgxgen"}
 		if autoClean {
-			args = []string{"pgxgen", "--config", os.Getenv("PGXGEN_TEST_CONFIG"), command}
+			args = append(args, "--config", os.Getenv("PGXGEN_TEST_CONFIG"))
 		}
+		args = append(args, strings.Fields(command)...)
 		err := cli.NewApp("test").Run(t.Context(), args)
 		if command == "watch" {
 			require.NoError(t, err)
@@ -110,7 +112,7 @@ schemas:
 		cmd.Env = append(cmd.Env, "PGXGEN_TEST_CONFIG="+path)
 	}
 	workerParent := root
-	if command == "check" {
+	if command == "check" || command == "generate --dry-run" {
 		tmp := t.TempDir()
 		cmd.Env = append(cmd.Env, "TMPDIR="+tmp)
 		workerParent = filepath.Join(tmp, "pgxgen-check-*")
