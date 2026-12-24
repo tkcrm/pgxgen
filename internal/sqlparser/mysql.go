@@ -118,6 +118,7 @@ func (p *mysqlParser) handleCreateTable(cat *catalog.Catalog, n *pcast.CreateTab
 		mysqlAddConstraint(table, key)
 	}
 
+	syncMySQLPrimaryKey(table)
 	schema.Tables = append(schema.Tables, table)
 }
 
@@ -127,7 +128,6 @@ func (p *mysqlParser) convertColumnDef(def *pcast.ColumnDef) *catalog.Column {
 		OriginalName: def.Name.Name.O,
 		FullType:     def.Tp.String(),
 		Type:         types.TypeToStr(def.Tp.GetType(), def.Tp.GetCharset()),
-		NotNull:      mysqlIsNotNull(def),
 		IsUnsigned:   mysql.HasUnsignedFlag(def.Tp.GetFlag()),
 	}
 
@@ -137,8 +137,8 @@ func (p *mysqlParser) convertColumnDef(def *pcast.ColumnDef) *catalog.Column {
 
 	for _, opt := range def.Options {
 		switch opt.Tp {
-		case pcast.ColumnOptionPrimaryKey:
-			col.IsPrimary = true
+		case pcast.ColumnOptionNotNull:
+			col.NotNull = true
 		case pcast.ColumnOptionDefaultValue:
 			col.Default = mysqlRestoreNode(opt.Expr)
 		case pcast.ColumnOptionComment:
@@ -236,10 +236,6 @@ func (p *mysqlParser) handleAlterTable(cat *catalog.Catalog, n *pcast.AlterTable
 						if spec.Tp == pcast.AlterTableModifyColumn {
 							replacement.OriginalName = col.OriginalName
 						}
-						if col.IsPrimary {
-							replacement.IsPrimary = true
-							replacement.NotNull = true
-						}
 						table.Columns[i] = replacement
 						mysqlColumnKeys(table, def)
 						break
@@ -260,9 +256,6 @@ func (p *mysqlParser) handleAlterTable(cat *catalog.Catalog, n *pcast.AlterTable
 			table.ForeignKeys = slices.DeleteFunc(table.ForeignKeys, func(fk *catalog.ForeignKey) bool { return strings.EqualFold(fk.Name, spec.Name) })
 		case pcast.AlterTableDropPrimaryKey:
 			table.PrimaryKey = nil
-			for _, col := range table.Columns {
-				col.IsPrimary = false
-			}
 		case pcast.AlterTableRenameIndex:
 			for _, idx := range table.Indexes {
 				if strings.EqualFold(idx.Name, spec.FromKey.O) {
@@ -276,6 +269,7 @@ func (p *mysqlParser) handleAlterTable(cat *catalog.Catalog, n *pcast.AlterTable
 			}
 		}
 	}
+	syncMySQLPrimaryKey(table)
 	return nil
 }
 
@@ -569,16 +563,4 @@ func mysqlRestoreNode(node pcast.Node) string {
 		return ""
 	}
 	return sb.String()
-}
-
-func mysqlIsNotNull(n *pcast.ColumnDef) bool {
-	for _, opt := range n.Options {
-		if opt.Tp == pcast.ColumnOptionNotNull {
-			return true
-		}
-		if opt.Tp == pcast.ColumnOptionPrimaryKey {
-			return true
-		}
-	}
-	return false
 }

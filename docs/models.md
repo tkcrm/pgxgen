@@ -224,6 +224,18 @@ normalizes column names to lowercase, so pgxgen rejects case-only renames.
 
 MySQL supports unsigned types — `uint8`, `uint16`, `uint32`, `uint64` for unsigned integer columns.
 
+### MySQL primary keys
+
+pgxgen treats each primary-key column as non-nullable, whether the key is
+declared inline, at table level or with `ALTER TABLE ... ADD PRIMARY KEY`.
+For example, `id BIGINT UNSIGNED, PRIMARY KEY (id)` produces `ID uint64`.
+A nullable column in a `UNIQUE` constraint keeps its nullable Go type.
+
+The bundled sqlc reads the column declaration when it infers MySQL parameter
+types and local models. With `id BIGINT, PRIMARY KEY (id)`, a query can accept
+`sql.NullInt64` even though the shared model uses `int64`. Declare the column
+as `id BIGINT NOT NULL` to give both generators the same nullability.
+
 ## SQLite Type Mapping
 
 | SQL Type                               | NOT NULL          | Nullable          | Nullable (pointers) |
