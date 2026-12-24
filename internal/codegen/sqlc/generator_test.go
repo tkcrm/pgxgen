@@ -1,66 +1,108 @@
 package sqlc
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/pkg/logger"
 )
 
-// TestCleanupGeneratedConfig_RemovesEmptyDir verifies that cleanup
-// removes the sqlc.yaml file and the .pgxgen directory when it is
-// empty after the file is gone.
-func TestCleanupGeneratedConfig_RemovesEmptyDir(t *testing.T) {
-	tmp := t.TempDir()
-	pgxgenDir := filepath.Join(tmp, ".pgxgen")
-	sqlcPath := filepath.Join(pgxgenDir, "sqlc.yaml")
-	require.NoError(t, os.MkdirAll(pgxgenDir, 0o755))
-	require.NoError(t, os.WriteFile(sqlcPath, []byte("version: \"2\"\n"), 0o644))
-
-	g := NewGenerator(logger.New(), tmp)
-	g.cleanupGeneratedConfig(pgxgenDir, sqlcPath)
-
-	assert.NoFileExists(t, sqlcPath)
-	assert.NoDirExists(t, pgxgenDir)
+func TestSQLCWorkerArguments(t *testing.T) {
+	path := filepath.Join("example", ".pgxgen", "sqlc-run-0123456789.yaml")
+	require.True(t, isSQLCWorker([]string{workerName, workerFlag, path}))
+	for _, args := range [][]string{
+		{"pgxgen", workerFlag, path},
+		{workerName, "generate", path},
+		{workerName, workerFlag},
+		{workerName, workerFlag, path, "--help"},
+		{workerName, workerFlag, "sqlc-run-0123456789.yaml"},
+		{workerName, workerFlag, filepath.Join(".pgxgen", "sqlc.yaml")},
+	} {
+		require.False(t, isSQLCWorker(args))
+	}
 }
 
-// TestCleanupGeneratedConfig_PreservesNonEmptyDir verifies that the
-// .pgxgen directory is kept when it contains user-created siblings
-// (e.g. custom templates). Only the generated sqlc.yaml is removed.
-func TestCleanupGeneratedConfig_PreservesNonEmptyDir(t *testing.T) {
-	tmp := t.TempDir()
-	pgxgenDir := filepath.Join(tmp, ".pgxgen")
-	sqlcPath := filepath.Join(pgxgenDir, "sqlc.yaml")
-	templatesDir := filepath.Join(pgxgenDir, "templates")
-	require.NoError(t, os.MkdirAll(templatesDir, 0o755))
-	require.NoError(t, os.WriteFile(sqlcPath, []byte("version: \"2\"\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(templatesDir, "custom.tmpl"), []byte("x"), 0o644))
-
-	g := NewGenerator(logger.New(), tmp)
-	g.cleanupGeneratedConfig(pgxgenDir, sqlcPath)
-
-	assert.NoFileExists(t, sqlcPath, "generated sqlc.yaml must be removed")
-	assert.DirExists(t, pgxgenDir, ".pgxgen dir must be kept when it has other content")
-	assert.DirExists(t, templatesDir, "user templates must be preserved")
+func TestSQLCCancellation(t *testing.T) {
+	root, schema := sqlcProject(t, "id")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	g := NewGenerator(logger.New(), root)
+	g.invoke = func(ctx context.Context, path string) error {
+		require.FileExists(t, path)
+		cancel()
+		return runSQLC(ctx, path)
+	}
+	err := g.RunContext(ctx, schema)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoDirExists(t, filepath.Join(root, ".pgxgen"))
+	require.NoDirExists(t, filepath.Join(root, "store"))
 }
 
-// TestCleanupGeneratedConfig_MissingFileIsNoop verifies that cleanup
-// does not error when the sqlc.yaml file was never written (e.g.
-// an early error aborted Run before WriteFile).
-func TestCleanupGeneratedConfig_MissingFileIsNoop(t *testing.T) {
-	tmp := t.TempDir()
-	pgxgenDir := filepath.Join(tmp, ".pgxgen")
-	sqlcPath := filepath.Join(pgxgenDir, "sqlc.yaml")
-	require.NoError(t, os.MkdirAll(pgxgenDir, 0o755))
+func TestSQLCSnapshotSymlink(t *testing.T) {
+	root, schema := sqlcProject(t, "id")
+	schema.Sqlc.KeepGeneratedConfig = true
+	g := NewGenerator(logger.New(), root)
+	require.NoError(t, g.Run(schema))
+	dir := filepath.Join(root, ".pgxgen")
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	path := filepath.Join(dir, files[0].Name())
+	other := filepath.Join(root, "saved")
+	require.NoError(t, os.Rename(path, other))
+	if err := os.Symlink(other, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	require.ErrorContains(t, g.Run(schema), path)
+	target, err := os.Readlink(path)
+	require.NoError(t, err)
+	require.Equal(t, other, target)
+}
 
-	g := NewGenerator(logger.New(), tmp)
-	g.cleanupGeneratedConfig(pgxgenDir, sqlcPath)
+func TestSQLCIndependentTemporaryConfigs(t *testing.T) {
+	root, schema := sqlcProject(t, "id")
+	first, second := NewGenerator(logger.New(), root), NewGenerator(logger.New(), root)
+	first.invoke = func(ctx context.Context, firstPath string) error {
+		before, err := os.ReadFile(firstPath)
+		require.NoError(t, err)
+		second.invoke = func(_ context.Context, secondPath string) error {
+			require.NotEqual(t, firstPath, secondPath)
+			require.Equal(t, filepath.Dir(firstPath), filepath.Dir(secondPath))
+			require.FileExists(t, firstPath)
+			require.FileExists(t, secondPath)
+			return os.ErrInvalid
+		}
+		require.ErrorIs(t, second.RunContext(ctx, schema), os.ErrInvalid)
+		after, err := os.ReadFile(firstPath)
+		require.NoError(t, err)
+		require.Equal(t, before, after)
+		files, err := os.ReadDir(filepath.Dir(firstPath))
+		require.NoError(t, err)
+		require.Len(t, files, 1)
+		return os.ErrPermission
+	}
+	require.ErrorIs(t, first.RunContext(t.Context(), schema), os.ErrPermission)
+	require.NoDirExists(t, filepath.Join(root, ".pgxgen"))
+}
 
-	assert.NoDirExists(t, pgxgenDir, "empty .pgxgen must still be removed")
+func TestSQLCSnapshotOnError(t *testing.T) {
+	root, schema := sqlcProject(t, "missing")
+	g := NewGenerator(logger.New(), root)
+	var exit *exec.ExitError
+	require.ErrorAs(t, g.RunContext(t.Context(), schema), &exit)
+	dir := filepath.Join(root, ".pgxgen")
+	require.NoDirExists(t, dir)
+	schema.Sqlc.KeepGeneratedConfig = true
+	require.ErrorAs(t, g.RunContext(t.Context(), schema), &exit)
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	require.Contains(t, files[0].Name(), "sqlc-main-")
 }
 
 func TestDuplicateQueryInSharedPackage(t *testing.T) {
@@ -167,4 +209,23 @@ func TestSymlinkedQuerySource(t *testing.T) {
 	entries := []sqlcSQLEntry{{Engine: "sqlite", Queries: queryPaths{"query.sql", "alias.sql"}}}
 	require.NoError(t, prepareQueries(root, entries))
 	require.Equal(t, queryPaths{"query.sql"}, entries[0].Queries)
+}
+
+func TestSQLCSnapshotDoesNotAliasActiveConfig(t *testing.T) {
+	root, schema := sqlcProject(t, "id")
+	schema.Sqlc.KeepGeneratedConfig = true
+	g := NewGenerator(logger.New(), root)
+	g.invoke = func(ctx context.Context, path string) error {
+		before, err := os.ReadFile(path)
+		require.NoError(t, err)
+		snapshot := filepath.Join(filepath.Dir(path), snapshotName(schema.Name, before))
+		require.FileExists(t, snapshot)
+		require.NoError(t, os.WriteFile(snapshot, []byte("edited"), 0o600))
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, string(before), string(after))
+		return runSQLC(ctx, path)
+	}
+	require.NoError(t, g.RunContext(t.Context(), schema))
+	require.FileExists(t, filepath.Join(root, "store", "list.sql.go"))
 }

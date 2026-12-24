@@ -52,7 +52,8 @@ It collects constants across schemas sharing an output directory.
 | --- | --- |
 | `<table>_gen.sql`, `custom_<name>_gen.sql` | Resolved query directory |
 | `models.go` or `models.output_file_name` | `models.output_dir` |
-| `sqlc.yaml` | Temporary `.pgxgen/` beside the config |
+| Temporary sqlc config | `.pgxgen/sqlc-run-*.yaml` beside the config, removed after the run |
+| Optional sqlc snapshot | `.pgxgen/sqlc-<schema>-<digest>.yaml` with `sqlc.keep_generated_config: true` |
 | `db.go`, `*.sql.go`, optional `querier.go` | Resolved Go output directory |
 | `constants_gen.go` | Resolved Go output directory |
 

@@ -113,9 +113,10 @@ with the pgxgen skill. Keep them readable outside the repository. Update
 - Use `PrepareResult` and `WriteResults` for pgxgen output. A dry run previews
   file actions and skips sqlc. Run real generation in a scratch module to
   verify query compilation.
-- pgxgen calls sqlc in-process through `github.com/sqlc-dev/sqlc/pkg/cli`.
-  A standalone sqlc installation is unnecessary. To inspect the temporary
-  `.pgxgen/sqlc.yaml`, set `sqlc.keep_generated_config: true` in a test config.
+- pgxgen runs its embedded `github.com/sqlc-dev/sqlc/pkg/cli` in a child
+  process so sqlc errors cannot skip cleanup. A standalone installation is
+  unnecessary. Set `sqlc.keep_generated_config: true` to inspect the snapshot
+  at `.pgxgen/sqlc-<schema>-<digest>.yaml`.
   Change the config builder to fix that file.
 - With `models`, pgxgen owns the shared package. Keep its output directory
   distinct from query output. Use sqlc's `output_models_import` and

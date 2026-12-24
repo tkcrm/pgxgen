@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -78,6 +79,13 @@ func runGenerate(ctx context.Context, cmd *cli.Command, l logger.Logger, targets
 
 	dryRun := cmd.Bool("dry-run")
 	debug := cmd.Bool("debug")
+	// Only full generation starts an embedded sqlc worker. Let it finish
+	// cleanup on Ctrl+C without changing signal handling for other commands.
+	if !dryRun && len(targets) == 0 {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+	}
 	orch := codegen.NewOrchestrator(l, cfg, configPath)
 	_, err = orch.Generate(ctx, codegen.GenerateOpts{
 		DryRun:  dryRun,

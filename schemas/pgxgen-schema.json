@@ -191,12 +191,12 @@
     "sqlc": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Settings consumed when pgxgen generates `.pgxgen/sqlc.yaml` and runs sqlc.",
+      "description": "Settings for the temporary configuration and the embedded sqlc generator.",
       "properties": {
         "keep_generated_config": {
           "type": "boolean",
           "default": false,
-          "description": "Keep `.pgxgen/sqlc.yaml` after the run. When false (default), the generated config and its containing directory are removed on both success and failure."
+          "description": "Save a snapshot as `.pgxgen/sqlc-<schema>-<digest>.yaml` before running sqlc. Identical snapshots are reused. The temporary file is always removed after sqlc exits."
         },
         "defaults": {
           "type": "object",

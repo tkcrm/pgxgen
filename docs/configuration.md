@@ -152,9 +152,24 @@ sqlc:
 
 Use `database/sql` for MySQL and SQLite. For PostgreSQL keep the driver
 consistent in both sections. A table can override the parameter limit with
-`tables.users.sqlc.query_parameter_limit`. To inspect the generated sqlc
-configuration, set `sqlc.keep_generated_config: true`. The default removes
-`.pgxgen/sqlc.yaml` after the run and preserves other files in that directory.
+`tables.users.sqlc.query_parameter_limit`.
+
+Each sqlc run uses a private temporary YAML file under `.pgxgen/` beside the
+project config. pgxgen removes this file on success or failure and preserves
+existing files, including `.pgxgen/sqlc.yaml` and your templates. Pressing
+Ctrl+C during `generate` or `generate all` also cancels sqlc and removes its
+temporary file. A forced process termination or interrupting `watch` during
+regeneration can leave a temporary file behind.
+
+Set `sqlc.keep_generated_config: true` to save a snapshot before sqlc runs,
+including when compilation fails. This independent copy requires a
+filesystem that supports hard links. pgxgen prints the path
+`.pgxgen/sqlc-<schema>-<digest>.yaml`. The label keeps up to 48 characters,
+replacing everything except ASCII letters, digits and hyphens with underscores.
+The digest identifies the full schema name and config contents. Repeated runs
+reuse identical snapshots. Changed settings create a new file, so you can
+delete old snapshots after inspection. An edited snapshot or a symlink at
+the chosen path stops generation without replacing it.
 
 ## Custom SQL and templates
 

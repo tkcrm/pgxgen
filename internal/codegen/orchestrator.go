@@ -117,6 +117,9 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 		}
 
 		// sqlc reads this schema's queries and model package from disk.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := WriteResults(allResults[firstResult:], opts.DryRun); err != nil {
 			return nil, fmt.Errorf("write results for schema %s: %w", schema.Name, err)
 		}
@@ -126,7 +129,7 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 		if !opts.DryRun && o.shouldRun("sqlc", opts) && schema.Sqlc != nil {
 			stepStart := time.Now()
 			gen := sqlcgen.NewGenerator(o.logger, o.configDir)
-			if err := gen.Run(&schema); err != nil {
+			if err := gen.RunContext(ctx, &schema); err != nil {
 				return nil, fmt.Errorf("run sqlc for schema %s: %w", schema.Name, err)
 			}
 			debugf("sqlc generate: %s", time.Since(stepStart))
@@ -151,6 +154,9 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 	start := len(allResults)
 	for _, file := range files {
 		allResults = append(allResults, PrepareResult(file.Path, file.Content))
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if err := WriteResults(allResults[start:], opts.DryRun); err != nil {
 		return nil, fmt.Errorf("write constants: %w", err)
