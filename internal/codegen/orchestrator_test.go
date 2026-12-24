@@ -298,7 +298,7 @@ func TestGenerate_CrudOnlyTargetSkipsSqlc(t *testing.T) {
 }
 
 // TestGenerate_SqlcConfigRemovedByDefault verifies that after a
-// successful run the generated .pgxgen/sqlc.yaml and its directory are
+// successful run the temporary sqlc config and its directory are
 // cleaned up (keep_generated_config defaults to false).
 func TestGenerate_SqlcConfigRemovedByDefault(t *testing.T) {
 	tmp, configPath := setupTestProject(t)
@@ -313,7 +313,7 @@ func TestGenerate_SqlcConfigRemovedByDefault(t *testing.T) {
 }
 
 // TestGenerate_SqlcConfigKeptWhenFlagSet verifies that setting
-// keep_generated_config: true preserves .pgxgen/sqlc.yaml after run.
+// keep_generated_config: true preserves a schema-specific snapshot.
 func TestGenerate_SqlcConfigKeptWhenFlagSet(t *testing.T) {
 	tmp, configPath := setupTestProject(t)
 	cfg := newTestConfig(true)
@@ -323,9 +323,10 @@ func TestGenerate_SqlcConfigKeptWhenFlagSet(t *testing.T) {
 	_, err := orch.Generate(t.Context(), GenerateOpts{})
 	require.NoError(t, err)
 
-	sqlcPath := filepath.Join(tmp, ".pgxgen", "sqlc.yaml")
-	assert.FileExists(t, sqlcPath, "sqlc.yaml must be kept when keep_generated_config=true")
-	data, err := os.ReadFile(sqlcPath)
+	matches, err := filepath.Glob(filepath.Join(tmp, ".pgxgen", "sqlc-main-*.yaml"))
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	data, err := os.ReadFile(matches[0])
 	require.NoError(t, err)
 	assert.NotEmpty(t, data, "kept sqlc.yaml must have content")
 }

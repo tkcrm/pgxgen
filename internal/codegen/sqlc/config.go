@@ -70,8 +70,7 @@ type sqlcGenGo struct {
 }
 
 // buildSQLCConfig constructs a sqlc.yaml config from a pgxgen v2 schema.
-// All paths are prefixed with "../" because the generated sqlc.yaml lives in
-// .pgxgen/sqlc.yaml (one level deeper than the project root).
+// Relative paths start with "../" because the sqlc config lives in .pgxgen/.
 func buildSQLCConfig(configDir string, schema *config.SchemaConfig) (*sqlcConfig, error) {
 	dir, err := filepath.Abs(configDir)
 	if err != nil {
@@ -274,7 +273,7 @@ func getDefaults(schema *config.SchemaConfig) config.SqlcDefaultsConfig {
 }
 
 // relFromPgxgenDir prefixes a relative path with "../" so it resolves correctly
-// from .pgxgen/sqlc.yaml back to the project root.
+// from the temporary .pgxgen/ configuration back to the project root.
 func relFromPgxgenDir(p string) string {
 	if filepath.IsAbs(p) {
 		return p

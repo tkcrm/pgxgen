@@ -181,7 +181,7 @@ sqlc:
 
 ## Key principles
 
-- pgxgen v2 uses a single `pgxgen.yaml` — never suggest creating a separate `sqlc.yaml` because pgxgen auto-generates it in `.pgxgen/sqlc.yaml`
+- pgxgen v2 uses a single `pgxgen.yaml` — never suggest creating a separate `sqlc.yaml` because pgxgen creates temporary configs under `.pgxgen/`
 - Edit the config, templates or source SQL. Regenerate generated files with pgxgen.
 - Only methods explicitly enabled on a table inherit `defaults.crud.methods`. Set `primary_column` for primary-key filtering.
 - PostgreSQL and SQLite can use `returning` on creates and updates. MySQL uses `:exec`.
