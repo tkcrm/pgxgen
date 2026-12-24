@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tkcrm/pgxgen/internal/cli"
 	"github.com/tkcrm/pgxgen/internal/config"
+	"gopkg.in/yaml.v3"
 )
 
 const legacyConfig = "# Preserve this comment.\r\nversion: \"1\"\r\nsqlc: [{schema_dir: migrations}]\r\n"
@@ -135,4 +136,57 @@ func TestMigrateInPlaceSymlinks(t *testing.T) {
 	require.ErrorIs(t, migrateFile(t, path), os.ErrExist)
 	require.NoFileExists(t, missing)
 	require.Equal(t, legacyConfig, readMigrationFile(t, path))
+}
+
+func TestMigrateInPlaceRejectsUnfilteredWrites(t *testing.T) {
+	for _, method := range []string{"update", "delete"} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			src := "sqlc: [{schema_dir: db, crud: {tables: {users: {methods: {" + method + ": {}}}}}}]"
+			path := migrationFile(t, src)
+			err := migrateFile(t, path)
+			require.ErrorContains(t, err, "tables.users.crud.methods."+method)
+			require.Equal(t, src, readMigrationFile(t, path))
+			require.NoFileExists(t, path+".v1.bak")
+			converted, err := config.MigrateV1ToV2(path, "")
+			require.ErrorContains(t, err, "unfiltered write")
+			require.Empty(t, converted)
+		})
+	}
+}
+
+func TestMigrateInPlaceKeepsWriteFilterDefaults(t *testing.T) {
+	const src = `version: 1
+sqlc:
+  - schema_dir: db
+    crud:
+      default:
+        methods:
+          delete:
+            where: {tenant_id: {}}
+          update:
+            where_additional: ["id IS NOT NULL"]
+      tables:
+        users:
+          methods:
+            delete: {}
+            update: {name: UpdateActive}
+`
+	path := migrationFile(t, src)
+	require.NoError(t, migrateFile(t, path))
+	require.Equal(t, src, readMigrationFile(t, path+".v1.bak"))
+
+	// The generated file should keep inheritance so later edits to defaults apply.
+	var raw config.V2Config
+	require.NoError(t, yaml.Unmarshal([]byte(readMigrationFile(t, path)), &raw))
+	methods := raw.Schemas[0].Tables["users"].Crud.Methods
+	require.Empty(t, methods["delete"].Where)
+	require.Empty(t, methods["update"].WhereAdditional)
+
+	effective, err := config.LoadV2Config(path)
+	require.NoError(t, err)
+	methods = effective.Schemas[0].Tables["users"].Crud.Methods
+	require.Contains(t, methods["delete"].Where, "tenant_id")
+	require.Equal(t, []string{"id IS NOT NULL"}, methods["update"].WhereAdditional)
+	require.Equal(t, "UpdateActive", methods["update"].Name)
 }

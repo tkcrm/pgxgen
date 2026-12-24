@@ -50,6 +50,10 @@ func (o *Orchestrator) shouldRun(target string, opts GenerateOpts) bool {
 
 // Generate runs all configured generators.
 func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]GenerationResult, error) {
+	if err := o.cfg.ValidateWriteFilters(); err != nil {
+		return nil, err
+	}
+
 	var allResults []GenerationResult
 	var constGen constants.Generator
 	queries := make(queryDirs)

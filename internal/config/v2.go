@@ -177,6 +177,7 @@ type TableConstantsConfig struct {
 
 // MethodConfig defines a single CRUD method.
 type MethodConfig struct {
+	AllowAllRows    *WritePermission            `yaml:"allow_all_rows,omitempty"`
 	Name            string                      `yaml:"name,omitempty"`
 	Returning       string                      `yaml:"returning,omitempty"`
 	Where           map[string]WhereParamConfig `yaml:"where,omitempty"`

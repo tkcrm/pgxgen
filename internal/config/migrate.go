@@ -235,6 +235,15 @@ func ConvertV1ToV2(pgxgenData []byte, sqlcPath string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal v2 config: %w", err)
 	}
+	// Validate the exact YAML that will be saved. Applying defaults to a
+	// separate instance keeps the output free of per-table copies.
+	effective, err := decodeV2Config("converted v2 config", out)
+	if err != nil {
+		return nil, err
+	}
+	if err := effective.ValidateWriteFilters(); err != nil {
+		return nil, fmt.Errorf("invalid converted v2 config: %w", err)
+	}
 	return out, nil
 }
 

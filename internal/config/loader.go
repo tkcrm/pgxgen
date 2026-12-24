@@ -25,6 +25,10 @@ func LoadV2Config(path string) (*V2Config, error) {
 		return nil, fmt.Errorf("failed to read config file %s: %w", path, err)
 	}
 
+	return decodeV2Config(path, data)
+}
+
+func decodeV2Config(path string, data []byte) (*V2Config, error) {
 	// Detect version
 	var vd versionDetect
 	if err := yaml.Unmarshal(data, &vd); err != nil {
@@ -218,10 +222,13 @@ func mergeMethod(base, override *MethodConfig) *MethodConfig {
 	if override == nil {
 		// Deep copy base
 		result := *base
+		result.AllowAllRows = nil
 		return &result
 	}
 
 	result := *base
+	// Permission for an unfiltered write belongs to this table method alone.
+	result.AllowAllRows = override.AllowAllRows
 
 	if override.Name != "" {
 		result.Name = override.Name

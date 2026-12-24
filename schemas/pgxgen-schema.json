@@ -391,7 +391,7 @@
               "type": "object",
               "description": "Defaults for methods explicitly enabled under tables.{name}.crud.methods.",
               "additionalProperties": {
-                "$ref": "#/definitions/method"
+                "$ref": "#/definitions/method_without_bulk"
               }
             }
           }
@@ -444,8 +444,12 @@
             "methods": {
               "type": "object",
               "description": "CRUD methods to generate for this table. Method keys are well-known: `create`, `update`, `delete`, `get`, `find`, `total`, `exists`, `batch_create`. An empty object (`{}`) enables a method with default settings.",
+              "properties": {
+                "update": { "$ref": "#/definitions/method" },
+                "delete": { "$ref": "#/definitions/method" }
+              },
               "additionalProperties": {
-                "$ref": "#/definitions/method"
+                "$ref": "#/definitions/method_without_bulk"
               }
             }
           }
@@ -474,11 +478,22 @@
         }
       }
     },
+    "method_without_bulk": {
+      "allOf": [
+        { "$ref": "#/definitions/method" },
+        { "properties": { "allow_all_rows": false } }
+      ]
+    },
     "method": {
       "type": ["object", "null"],
       "additionalProperties": false,
       "description": "CRUD method definition. `null` or `{}` enables the method with default settings derived from the table.",
       "properties": {
+        "allow_all_rows": {
+          "type": "boolean",
+          "default": false,
+          "description": "Permit a table's update or delete method to write every row when it has no primary_column, where or where_additional filter. Existing filters still apply. Unavailable in defaults."
+        },
         "name": {
           "type": "string",
           "description": "Override the generated Go method name (e.g. `GetByID`)."

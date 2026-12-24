@@ -16,6 +16,10 @@ const debounceDelay = 500 * time.Millisecond
 
 // Watch watches schema directories and regenerates on changes.
 func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPath string) error {
+	if err := cfg.ValidateWriteFilters(); err != nil {
+		return err
+	}
+
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err

@@ -243,6 +243,10 @@ func newValidateCmd(l logger.Logger) *cli.Command {
 				return err
 			}
 
+			if err := cfg.ValidateWriteFilters(); err != nil {
+				return err
+			}
+
 			// Validate with go-playground/validator
 			validate := validator.New()
 			if err := validate.Struct(cfg); err != nil {
