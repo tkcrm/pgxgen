@@ -83,7 +83,9 @@ func TestSQLCIndependentTemporaryConfigs(t *testing.T) {
 		require.Equal(t, before, after)
 		files, err := os.ReadDir(filepath.Dir(firstPath))
 		require.NoError(t, err)
-		require.Len(t, files, 1)
+		require.Len(t, files, 2) // only the first worker's config and private migration directory
+		require.Equal(t, filepath.Base(firstPath), files[0].Name())
+		require.True(t, files[1].IsDir())
 		return os.ErrPermission
 	}
 	require.ErrorIs(t, first.RunContext(t.Context(), schema), os.ErrPermission)
@@ -218,8 +220,15 @@ func TestSQLCSnapshotDoesNotAliasActiveConfig(t *testing.T) {
 	g.invoke = func(ctx context.Context, path string) error {
 		before, err := os.ReadFile(path)
 		require.NoError(t, err)
-		snapshot := filepath.Join(filepath.Dir(path), snapshotName(schema.Name, before))
-		require.FileExists(t, snapshot)
+		snapshots, err := filepath.Glob(filepath.Join(filepath.Dir(path), "sqlc-main-*.yaml"))
+		require.NoError(t, err)
+		require.Len(t, snapshots, 1)
+		snapshot := snapshots[0]
+		saved, err := os.ReadFile(snapshot)
+		require.NoError(t, err)
+		require.Equal(t, snapshotName(schema.Name, saved), filepath.Base(snapshot))
+		require.NotContains(t, string(saved), "stage-")
+		require.Contains(t, string(before), "stage-")
 		require.NoError(t, os.WriteFile(snapshot, []byte("edited"), 0o600))
 		after, err := os.ReadFile(path)
 		require.NoError(t, err)

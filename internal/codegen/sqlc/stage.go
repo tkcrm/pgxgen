@@ -99,7 +99,7 @@ func (s *sqlcStage) open(dir string) error {
 	if s.checkDir != "" && strings.ContainsAny(dir, "*?[") {
 		// sqlc joins the temporary config directory to every input and
 		// passes the absolute path through filepath.Glob. Spell each
-		// metacharacter literally in the query and Goose input prefix.
+		// metacharacter literally in the query and schema input prefix.
 		escaped := strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]").Replace(root)
 		if filepath.Separator != '\\' {
 			escaped = strings.ReplaceAll(escaped, "\\", "\\\\")

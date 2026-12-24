@@ -148,6 +148,9 @@ func (t *tokenizer) scan() (Token, error) {
 	case ch == '#' && t.dialect == DialectMySQL:
 		return t.readComment(&buf, true)
 
+	case t.dialect == DialectSQLite && (ch == ':' || ch == '@' || ch == '$'):
+		return t.readSQLiteParameter(&buf)
+
 	case isPunctuation(ch):
 
 		// Punctuation characters are only comprised out of a single character, except for DOBLECOLON tokens.
@@ -232,7 +235,9 @@ func (t *tokenizer) scan() (Token, error) {
 		}
 
 		// Look for the next token even without intervening whitespace.
-		if (chNext == '$' && t.dialect == DialectPostgreSQL && !isTagChar(buf.Bytes()[buf.Len()-1])) ||
+		last := buf.Bytes()[buf.Len()-1]
+		if (chNext == '$' && t.dialect == DialectPostgreSQL && !isTagChar(last)) ||
+			(t.dialect == DialectSQLite && (chNext == '@' || chNext == '$' && !isTagChar(last) && last != '$')) ||
 			isPunctuation(chNext) || isSingleQuote(chNext) || chNext == '"' || isBacktick(chNext) ||
 			isWhitespace(chNext) || isNewline(chNext) || isTab(chNext) || isDash(chNext) ||
 			(chNext == '#' && t.dialect == DialectMySQL) || isSlash(chNext) {
@@ -490,6 +495,35 @@ func isBacktick(ch rune) bool {
 
 func isDollarSign(ch rune) bool {
 	return ch == '$'
+}
+
+// Keep the sigil and the case-sensitive name together. SQLite also accepts
+// Tcl-style namespaces and a parenthesized suffix such as $item::key(a;b).
+func (t *tokenizer) readSQLiteParameter(buf *bytes.Buffer) (Token, error) {
+	for {
+		next, _ := t.r.Peek(2)
+		switch {
+		case len(next) > 0 && (isTagChar(next[0]) || next[0] == '$'):
+			buf.WriteByte(next[0])
+			_, _ = t.r.Discard(1)
+		case len(next) == 2 && next[0] == ':' && next[1] == ':':
+			buf.WriteString("::")
+			_, _ = t.r.Discard(2)
+		case len(next) > 0 && next[0] == '(' && buf.Len() > 1:
+			for {
+				ch, err := t.r.ReadByte()
+				if err != nil || strings.IndexByte(" \t\r\n\f", ch) >= 0 {
+					return Token{}, errors.New("invalid SQLite parameter suffix")
+				}
+				buf.WriteByte(ch)
+				if ch == ')' {
+					return Token{Type: IDENT, Value: buf.String()}, nil
+				}
+			}
+		default:
+			return Token{Type: IDENT, Value: buf.String()}, nil
+		}
+	}
 }
 
 // A leading $ can also be a parameter such as $1. Keep any consumed

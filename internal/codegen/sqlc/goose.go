@@ -21,56 +21,8 @@ var sqlcGooseDown = regexp.MustCompile(`(?im)^-- \+goose down`)
 // All entries for one schema share the same sequence of migrations. Keep the
 // original paths in the diagnostic snapshot, using scratch space only for the
 // actual compiler invocation.
-func (s *sqlcStage) prepareSchema(ctx context.Context, dir string, cfg *sqlcConfig) error {
+func (s *sqlcStage) prepareSchema(ctx context.Context, dir string, cfg *sqlcConfig, paths []string) error {
 	first := cfg.SQL[0]
-	paths, err := sqlparser.ResolveSchemaFiles(resolveDir(dir, first.Schema))
-	if err != nil {
-		return err
-	}
-	// sqlc always joins schema paths to the worker config directory,
-	// including absolute paths. Rebase the active copy only. On separate
-	// volumes no relative path exists, so use the same staged migrations
-	// as for Goose.
-	var staged bool
-	if s.checkDir != "" || filepath.IsAbs(first.Schema) {
-		base, err := filepath.Abs(dir)
-		if err != nil {
-			return err
-		}
-		worker := base
-		if s.checkDir != "" {
-			worker = s.checkDir
-		}
-		if rel, err := filepath.Rel(worker, resolveDir(base, first.Schema)); err == nil {
-			cfg.SQL = slices.Clone(cfg.SQL)
-			for i := range cfg.SQL {
-				cfg.SQL[i].Schema = rel
-			}
-		} else {
-			staged = true
-		}
-	}
-	contents := make([]string, len(paths))
-	for i, path := range paths {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		sql, goose, err := sqlparser.ReadMigration(path, first.Engine)
-		if err != nil {
-			return err
-		}
-		if goose || strings.Contains(sql, "+") && sqlcGooseDown.MatchString(sql) {
-			sql, err = compilerInput(sql, lexer.Dialect(first.Engine))
-			if err != nil {
-				return fmt.Errorf("prepare sqlc schema %s: %w", path, err)
-			}
-			staged = true
-		}
-		contents[i] = sql
-	}
-	if !staged {
-		return nil
-	}
 	if s.root.Path == "" {
 		if err := s.open(dir); err != nil {
 			return err
@@ -84,11 +36,35 @@ func (s *sqlcStage) prepareSchema(ctx context.Context, dir string, cfg *sqlcConf
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		data := []byte(contents[i])
+		// The plan fixes the list, but a migration may have been replaced with
+		// a directory or named pipe since parsing.
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("expected a regular schema file at %q", path)
+		}
+		sql, goose, err := sqlparser.ReadMigration(path, first.Engine)
+		if err != nil {
+			return err
+		}
+		if goose || strings.Contains(sql, "+") && sqlcGooseDown.MatchString(sql) {
+			sql, err = compilerInput(sql, lexer.Dialect(first.Engine))
+			if err != nil {
+				return fmt.Errorf("prepare sqlc schema %s: %w", path, err)
+			}
+		}
+		data := []byte(sql)
 		// sqlc ignores dotfiles and requires a lowercase .sql suffix. Prefix
 		// every copy with its source index to preserve the resolved order.
 		name := fmt.Sprintf("%09d-%s", i+1, filepath.Base(path))
-		if !strings.HasSuffix(name, ".sql") || strings.HasSuffix(name, ".down.sql") {
+		if !strings.HasSuffix(name, ".sql") {
+			name += ".sql"
+		}
+		// Appending .sql to an explicit file like init.down can itself
+		// produce a suffix sqlc treats as a rollback migration.
+		if strings.HasSuffix(name, ".down.sql") {
 			name += ".sql"
 		}
 		if len(name) > 255 {

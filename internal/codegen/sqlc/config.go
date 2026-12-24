@@ -73,7 +73,7 @@ type sqlcGenGo struct {
 // buildSQLCConfig constructs a sqlc.yaml config from a pgxgen v2 schema.
 // Relative paths start with "../" because the sqlc config lives in .pgxgen/.
 func buildSQLCConfig(configDir string, schema *config.SchemaConfig) (*sqlcConfig, error) {
-	prepared, err := Prepare(configDir, schema, false)
+	prepared, err := PrepareTables(configDir, schema, schema.ResolvedTables(), false, nil, nil)
 	if err != nil {
 		return nil, err
 	}

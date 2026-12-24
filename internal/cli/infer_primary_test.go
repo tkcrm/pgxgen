@@ -80,7 +80,7 @@ func TestInferPrimaryKeyPreflight(t *testing.T) {
 			path := writeFilterProject(t, fmt.Sprintf(inferConfig, "postgresql", "true", "users", tc.key, tc.methods))
 			dir := filepath.Dir(path)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "schema.sql"), []byte(tc.ddl), 0o600))
-			for _, command := range []string{"validate", "generate --dry-run", "generate", "generate crud", "generate models", "generate constants", "generate sqlc", "watch"} {
+			for _, command := range []string{"validate", "generate --dry-run", "generate", "generate crud", "generate models", "generate constants", "generate all", "watch"} {
 				err := runProject(t, path, command)
 				require.ErrorContains(t, err, tc.want, command)
 				require.ErrorContains(t, err, "users")

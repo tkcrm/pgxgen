@@ -11,24 +11,35 @@ import (
 	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/engine"
+	"github.com/tkcrm/pgxgen/internal/sqlparser"
 )
 
 // PreparedConfig groups packages before compilation. SelectQueries freezes
 // their inputs once all schemas have registered their SQL outputs.
 type PreparedConfig struct {
-	cfg     *sqlcConfig
-	schema  *config.SchemaConfig
-	sources map[string]queryRoute
+	cfg        *sqlcConfig
+	schema     *config.SchemaConfig
+	sources    map[string]queryRoute
+	migrations []string
 }
 
 // Prepare checks package grouping and resolves imports for a full run.
 func Prepare(configDir string, s *config.SchemaConfig, dryRun bool) (*PreparedConfig, error) {
-	return PrepareTables(configDir, s, s.ResolvedTables(), dryRun, nil)
+	prepared, err := PrepareTables(configDir, s, s.ResolvedTables(), dryRun, nil, nil)
+	if err != nil || len(prepared.cfg.SQL) == 0 {
+		return prepared, err
+	}
+	// Standalone callers have no generation plan to supply the file list.
+	prepared.migrations, err = sqlparser.ResolveSchemaFiles(resolveDir(configDir, s.SchemaDir))
+	if err != nil {
+		return nil, err
+	}
+	return prepared, nil
 }
 
-// PrepareTables accepts the same table settings used by the other generators.
+// PrepareTables uses the same table settings and ordered migrations as the catalog.
 // A preview groups packages without resolving module imports.
-func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.TableSettings, dryRun bool, planned QueryOverlay) (*PreparedConfig, error) {
+func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.TableSettings, dryRun bool, planned QueryOverlay, migrations []string) (*PreparedConfig, error) {
 	dir, err := filepath.Abs(configDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve config directory: %w", err)
@@ -59,7 +70,7 @@ func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.Tab
 			owners[source] = route
 		}
 	}
-	return &PreparedConfig{cfg: cfg, schema: s, sources: owners}, nil
+	return &PreparedConfig{cfg: cfg, schema: s, sources: owners, migrations: migrations}, nil
 }
 
 // Output describes a grouped sqlc package before query compilation.

@@ -388,6 +388,11 @@ Use `where` to describe comparisons. Empty options give an equality parameter.
 Use `operator` for alternatives such as `>=`, `!=` or `LIKE`. A fixed `value`
 is SQL. For example, `{operator: IS, value: "NULL"}` tests for NULL.
 
+Older configurations can include the comparison in `value`, such as
+`{value: "GLOB 'a*'"}` on SQLite or `{value: "@> $1"}` on PostgreSQL.
+An explicit `operator` always takes precedence. Use `operator: "="` to
+force equality when a SQL expression could also start a comparison.
+
 ```yaml
 find:
   where:

@@ -157,6 +157,10 @@ flags work on the generation subcommands.
 | `pgxgen generate models` | Write the Go models defined by `models` |
 | `pgxgen generate constants` | Write typed SQL names |
 
+Use at most one stage per command. Unknown stages and extra arguments
+stop generation before pgxgen reads the configuration. To run sqlc, use
+`pgxgen generate` or `pgxgen generate all`.
+
 pgxgen reads each schema once and prepares queries, models and constants
 in memory. It collects constants across schemas sharing an output directory.
 For full generation, sqlc compiles the new queries together with handwritten
@@ -173,8 +177,11 @@ block generation. Leave handwritten files in place.
 
 Before replacing files, pgxgen prepares new content and backups in private
 `.pgxgen-write-*` directories beside the destinations. Each file is replaced
-separately. A write failure or cancellation triggers rollback in reverse
-order. Avoid concurrent edits or running two generators in the same project.
+separately. Press Ctrl+C to cancel any generation command, including
+`generate crud`, `generate models` and `generate constants`. If publication
+has started, cancellation or a write failure rolls back changes in reverse
+order, including the ownership manifest. Wait for cleanup before retrying.
+Avoid concurrent edits or running two generators in the same project.
 If a detected edit prevents rollback, pgxgen keeps the backup and reports
 its path.
 

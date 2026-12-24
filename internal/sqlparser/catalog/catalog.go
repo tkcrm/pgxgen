@@ -121,13 +121,14 @@ type Index struct {
 
 // ForeignKey represents a FOREIGN KEY constraint.
 type ForeignKey struct {
-	Name       string
-	Columns    []string
-	RefTable   string
-	RefSchema  string
-	RefColumns []string
-	OnDelete   string
-	OnUpdate   string
+	SQLiteOwner *Column // Inline constraint removed by DROP COLUMN.
+	Name        string
+	Columns     []string
+	RefTable    string
+	RefSchema   string
+	RefColumns  []string
+	OnDelete    string
+	OnUpdate    string
 }
 
 // UniqueConstraint represents a UNIQUE constraint.
@@ -138,8 +139,9 @@ type UniqueConstraint struct {
 
 // CheckConstraint represents a CHECK constraint.
 type CheckConstraint struct {
-	Name       string
-	Expression string
+	SQLiteOwner *Column // The declaring column, independent of the expression.
+	Name        string
+	Expression  string
 }
 
 // Enum represents a database enum type.

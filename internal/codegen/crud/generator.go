@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -459,9 +458,6 @@ func (id identifiers) buildColumns(columns []string, columnValues map[string]str
 	return result
 }
 
-// Older configs can supply a comparison (e.g. "IS NULL") as the whole value.
-var comparisonPrefix = regexp.MustCompile(`(?i)^(?:[=<>!~]|(?:is|in|like|ilike|between|similar|not)\b)`)
-
 // SQLite accepts OR immediately after a numbered placeholder, as in ?3OR 1.
 // Inspect raw fragments conservatively, without assuming word boundaries.
 // This also covers MySQL XOR. Extra parentheses around literals are harmless.
@@ -500,7 +496,7 @@ func (id identifiers) buildWhereClause(
 	// Sort WHERE keys for deterministic output
 	for _, col := range slices.Sorted(maps.Keys(where)) {
 		wp := where[col]
-		term := whereTerm(id.reference(col), wp, nextPlaceholder)
+		term := id.whereTerm(id.reference(col), wp, nextPlaceholder)
 		group := id.mayDisjoin(wp.Operator) || id.mayDisjoin(wp.Value) ||
 			(id.mayDisjoin(col) && id.referenceParts(id.referenceName(col)) == nil)
 		parts = append(parts, id.groupCondition(term, group))
@@ -513,10 +509,10 @@ func (id identifiers) buildWhereClause(
 	return "WHERE " + strings.Join(parts, " AND ")
 }
 
-func whereTerm(col string, wp config.WhereParamConfig, nextPlaceholder func() string) string {
+func (id identifiers) whereTerm(col string, wp config.WhereParamConfig, nextPlaceholder func() string) string {
 	operator := cmp.Or(wp.Operator, "=")
 	if wp.Value != "" {
-		if wp.Operator == "" && comparisonPrefix.MatchString(strings.TrimSpace(wp.Value)) {
+		if wp.Operator == "" && id.isComparison(wp.Value) {
 			return col + " " + wp.Value
 		}
 		return fmt.Sprintf("%s %s %s", col, operator, wp.Value)

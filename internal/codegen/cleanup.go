@@ -23,15 +23,17 @@ type cleanupPlan struct {
 	history               manifest
 	enabled               map[string]bool
 	claims                map[string]*outputClaims
+	foreign               bool
 	pending               map[string]GenerationResult
+}
+
+func (c *cleanupPlan) managesOutputs() bool {
+	return len(c.enabled) != 0 || c.file.original != nil
 }
 
 // A render may retire outputs or discover new claims. Keep the original
 // manifest, pending comparisons and lookup cache intact for another render.
 func (c *cleanupPlan) forRender() *cleanupPlan {
-	if c == nil {
-		return nil
-	}
 	next := *c
 	next.history.Outputs = maps.Clone(c.history.Outputs)
 	next.pending = maps.Clone(c.pending)
@@ -145,6 +147,9 @@ func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry 
 }
 
 func (c *cleanupPlan) preview(ctx context.Context, in *schemaInput, queries sqlcgen.QueryOverlay) error {
+	if !c.managesOutputs() && !c.foreign {
+		return nil
+	}
 	files, err := in.sqlc.PreviewOutputs(ctx, c.configDir, queries)
 	if err != nil {
 		return err
@@ -170,8 +175,8 @@ func (c *cleanupPlan) track(stage string, schemas []string, r *GenerationResult)
 		r.Content = r.Existing
 		r.Action = ActionUnchanged
 	}
-	if c == nil {
-		return nil
+	if !c.managesOutputs() {
+		return c.checkOutputClaims(r.Path, r.dest)
 	}
 	path, err := c.relative(r.Path)
 	if err != nil {
@@ -189,7 +194,7 @@ func (c *cleanupPlan) track(stage string, schemas []string, r *GenerationResult)
 			return err
 		}
 		resolved := filepath.ToSlash(physical)
-		if err := c.checkClaims(r.dest); err != nil {
+		if err := c.checkOutputClaims(r.Path, r.dest); err != nil {
 			return err
 		}
 		if previous, managed := c.history.Outputs[resolved]; managed && !previous.Retired && path != resolved {

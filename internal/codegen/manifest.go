@@ -141,19 +141,6 @@ func (o *Orchestrator) loadCleanup(opts GenerateOpts) (*cleanupPlan, error) {
 	}
 	name := manifestName(o.configName)
 	dir := o.resolvePath(".pgxgen")
-	if len(enabled) == 0 {
-		// Preserve ordinary generation when this config has no history.
-		// Existing ownership still guards aliases while cleanup is disabled.
-		dirInfo, _ := os.Lstat(dir)
-		if dirInfo == nil || !dirInfo.IsDir() {
-			return nil, nil
-		}
-		info, _ := os.Lstat(filepath.Join(dir, name))
-		if info == nil {
-			return nil, nil
-		}
-		o.logger.Info("auto_clean is disabled; existing output history and obsolete files will be retained")
-	}
 	root, err := outputpath.Resolve("", o.configDir)
 	if err != nil {
 		return nil, err
@@ -165,6 +152,14 @@ func (o *Orchestrator) loadCleanup(opts GenerateOpts) (*cleanupPlan, error) {
 	}
 	if _, err := c.readClaims(root); err != nil {
 		return nil, err
+	}
+	// A config with no local history still has to respect other owners.
+	// Never create a manifest or schedule deletions merely to check claims.
+	if len(enabled) == 0 {
+		if c.file.original != nil {
+			o.logger.Info("auto_clean is disabled; existing output history and obsolete files will be retained")
+		}
+		return c, nil
 	}
 	if c.file.original == nil {
 		c.file = PrepareResult(filepath.Join(dir, name), nil)
@@ -185,8 +180,60 @@ var manifestPattern = regexp.MustCompile(`^outputs-[0-9a-f]{24}\.json$`)
 // Cache one directory per run, including negative lookups. Only an ancestor
 // of a particular output could own it under the project-local path rule.
 type outputClaims struct {
+	foldCase bool
 	names    map[string]string
 	existing map[int64][]existingOutput
+	parents  map[string][]existingOutput // missing filename -> physical parent directories
+}
+
+func (claims *outputClaims) key(path string) string {
+	if claims.foldCase {
+		return strings.ToLower(path)
+	}
+	return path
+}
+
+func (claims *outputClaims) record(path, owner string, info os.FileInfo) {
+	claims.names[claims.key(path)] = owner
+	if info != nil {
+		claims.existing[info.Size()] = append(claims.existing[info.Size()], existingOutput{path: path, info: info})
+	}
+}
+
+// A missing file has no inode, but its parent can have multiple spellings,
+// including composed and decomposed Unicode on macOS.
+func (claims *outputClaims) missingOwner(dest string) (string, error) {
+	parents := claims.parents[claims.key(filepath.Base(dest))]
+	if len(parents) == 0 {
+		return "", nil
+	}
+	dir, err := os.Lstat(filepath.Dir(dest))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, parent := range parents {
+		if os.SameFile(dir, parent.info) {
+			return claims.names[claims.key(parent.path)], nil
+		}
+	}
+	return "", nil
+}
+
+// A symlink may point at a reserved output, or replace the reserved path
+// itself. Check both spellings without following links from the manifest.
+func (c *cleanupPlan) checkOutputClaims(path, dest string) error {
+	if err := c.checkClaims(dest); err != nil {
+		return err
+	}
+	if rel, err := c.relative(path); err == nil {
+		if logical := filepath.Join(c.root, filepath.FromSlash(rel)); logical != dest {
+			return c.checkClaims(logical)
+		}
+	}
+	return nil
 }
 
 func (c *cleanupPlan) checkClaims(dest string) error {
@@ -199,11 +246,17 @@ func (c *cleanupPlan) checkClaims(dest string) error {
 		if err != nil {
 			return err
 		}
-		owner := claims.names[dest]
+		owner := claims.names[claims.key(dest)]
+		if owner == "" && info == nil {
+			owner, err = claims.missingOwner(dest)
+			if err != nil {
+				return err
+			}
+		}
 		if owner == "" && info != nil {
 			for _, file := range claims.existing[info.Size()] {
 				if os.SameFile(info, file.info) {
-					owner = claims.names[file.path]
+					owner = claims.names[claims.key(file.path)]
 					break
 				}
 			}
@@ -260,30 +313,52 @@ func (c *cleanupPlan) readClaims(root string) (*outputClaims, error) {
 		if file.dest != file.Path {
 			return nil, fmt.Errorf("unsafe auto_clean manifest path %q", file.Path)
 		}
-		if root == c.root && entry.Name() == manifestName(c.configName) {
+		own := root == c.root && entry.Name() == manifestName(c.configName)
+		if own {
 			if m.Config != c.configName {
 				return nil, errors.New("wrong auto_clean manifest owner")
 			}
 			c.file = file
 			c.history = m
-			continue
+			if len(c.enabled) > 0 {
+				// The cleanup plan registers its own manifest as an output.
+				continue
+			}
 		}
 		if claims.names == nil {
+			// A missing output has no identity to compare. Probe the existing
+			// manifest directory to recognize case aliases on this volume.
+			alt, err := os.Lstat(filepath.Join(root, ".PGXGEN"))
+			claims.foldCase = err == nil && os.SameFile(info, alt)
 			claims.names = make(map[string]string)
 			claims.existing = make(map[int64][]existingOutput)
+			claims.parents = make(map[string][]existingOutput)
+		}
+		owner := filepath.Join(root, m.Config)
+		claims.record(file.dest, owner, file.original)
+		if own {
+			continue
 		}
 		for _, path := range slices.Sorted(maps.Keys(m.Outputs)) {
 			if m.Outputs[path].Retired {
 				continue
 			}
 			dest := filepath.Join(root, filepath.FromSlash(path))
-			claims.names[dest] = filepath.Join(root, m.Config)
+			c.foreign = true
 			info, err := claimInfo(root, path)
 			if err != nil {
 				return nil, err
 			}
-			if info != nil {
-				claims.existing[info.Size()] = append(claims.existing[info.Size()], existingOutput{path: dest, info: info})
+			claims.record(dest, owner, info)
+			if info == nil {
+				parent, err := claimInfo(root, filepath.ToSlash(filepath.Dir(path)))
+				if err != nil {
+					return nil, err
+				}
+				if parent != nil {
+					name := claims.key(filepath.Base(dest))
+					claims.parents[name] = append(claims.parents[name], existingOutput{path: dest, info: parent})
+				}
 			}
 		}
 	}

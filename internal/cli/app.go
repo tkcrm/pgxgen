@@ -70,6 +70,9 @@ func loadV2Config(cmd *cli.Command) (*config.V2Config, error) {
 }
 
 func runGenerate(ctx context.Context, cmd *cli.Command, l logger.Logger, targets []string) error {
+	if cmd.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q\nusage: pgxgen generate [all|crud|models|constants] [--dry-run] [--debug]", cmd.Args().First())
+	}
 	configPath := cmd.String("config")
 	cfg, err := loadV2Config(cmd)
 	if err != nil {
@@ -78,9 +81,8 @@ func runGenerate(ctx context.Context, cmd *cli.Command, l logger.Logger, targets
 
 	dryRun := cmd.Bool("dry-run")
 	debug := cmd.Bool("debug")
-	// Only full generation starts an embedded sqlc worker. Let it finish
-	// cleanup on Ctrl+C without changing signal handling for other commands.
-	if !dryRun && len(targets) == 0 {
+	// Every writing stage must be able to roll back an interrupted publication.
+	if !dryRun {
 		var stop context.CancelFunc
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
 		defer stop()
