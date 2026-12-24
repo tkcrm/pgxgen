@@ -203,6 +203,11 @@ func newMigrateCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "migrate",
 		Usage: "Migrate pgxgen.yaml from v1 to v2",
+		Description: config.V1MigrationSupport + `
+By default, write v2 YAML to standard output and keep the original file.
+Save the preview beside the original under a new name, then run
+pgxgen --config new.yaml validate before using --in-place.
+To restore v1, save any v2 edits and copy the .v1.bak file over the config.`,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{
 				Name:  "in-place",

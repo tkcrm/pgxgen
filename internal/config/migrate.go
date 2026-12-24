@@ -14,6 +14,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// V1MigrationSupport keeps the loader hint and command help in sync.
+const V1MigrationSupport = "pgxgen migrate is supported throughout v0.6.x. No removal is scheduled."
+
 // --- v1 types (only used for migration, not exported) ---
 
 // Pointer elements preserve null entries so migration can reject incomplete lists.

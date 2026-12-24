@@ -99,10 +99,18 @@ defaults:
 
 ### When the user migrates from v1
 
+All v0.6.x releases support `pgxgen migrate`. Preview to an unused filename
+beside the original. Include `--sqlc-config` only for an existing sqlc config.
+
 ```bash
-pgxgen migrate --in-place --sqlc-config sqlc.yaml
-pgxgen generate
+pgxgen migrate --sqlc-config sqlc.yaml > new.yaml
+pgxgen --config new.yaml validate
 ```
+
+Check the preview for skipped settings before replacing v1. For in-place migration,
+use `pgxgen migrate --in-place` with the same sqlc options. Preserve the
+`.v1.bak` backup for [recovery](references/cli.md#recover-the-v1-project).
+Validate the new config before generation.
 
 ## Examples
 
