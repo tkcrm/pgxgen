@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTokenize(t *testing.T) {
@@ -409,6 +410,37 @@ func Test_peekComparator(t *testing.T) {
 				t.Errorf("Invalid remaining buffer content. Want '%s' got '%s'", tt.testSequence, remaining)
 				return
 			}
+		})
+	}
+}
+
+func TestTokenizeFileSeparators(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		dialect Dialect
+		text    string
+		kind    TokenType
+	}{
+		{"identifier", DialectPostgreSQL, `"ключ;""x"`, IDENT},
+		{"backtick", DialectMySQL, "`a``;x`", IDENT},
+		{"bracket", DialectSQLite, "[a; b]", IDENT},
+		{"mysql string", DialectMySQL, "_utf8mb4'it\\'s; here'", STRING},
+		{"sqlite blob", DialectSQLite, "X'ff'", STRING},
+		{"postgres escape", DialectPostgreSQL, "e'it\\'s; here'", STRING},
+		{"dollar", DialectPostgreSQL, "$тэг$б; $тэг$", STRING},
+		{"nested comment", DialectPostgreSQL, "/* a /* b */ c; */", COMMENT},
+		{"mysql hash", DialectMySQL, "# a; b", COMMENT},
+		{"sqlite bare carriage return", DialectSQLite, "-- keep\r +2;select 4;", COMMENT},
+		{"mysql bare carriage return", DialectMySQL, "# keep\r +2;select 4;", COMMENT},
+		{"exponent sign", DialectSQLite, "1.e-2", IDENT},
+		{"postgres dash", DialectPostgreSQL, "-- x; y", COMMENT},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tokens, separators, err := TokenizeFile(tt.text+"\n;select 2;", tt.dialect)
+			require.NoError(t, err)
+			assert.Equal(t, []int{len(tt.text) + 1, len(tt.text) + 10}, separators)
+			assert.Equal(t, Token{Type: tt.kind, Value: tt.text}, tokens[0])
 		})
 	}
 }
