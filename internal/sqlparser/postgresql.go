@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -16,6 +17,7 @@ const postgresDefaultSchema = "public"
 
 type postgresParser struct {
 	implicitKeyTables map[*catalog.PrimaryKey]string
+	indexes           map[any]postgresIndexInfo // keyed by *catalog.Index or the constraint that owns it
 	parents           map[*catalog.Table][]*catalog.Table
 	implicitEnums     map[*pg.TypeName]string
 	builtins          map[string]bool
@@ -44,6 +46,7 @@ func postgresSyntaxError(data string, err error) error {
 }
 
 func (p postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
+	p.indexes = make(map[any]postgresIndexInfo)
 	cat := &catalog.Catalog{
 		DefaultSchema: postgresDefaultSchema,
 		Schemas: []*catalog.Schema{
@@ -190,13 +193,16 @@ func (p *postgresParser) handleCreateTable(cat *catalog.Catalog, n *pg.CreateStm
 	}
 
 	for _, elt := range n.TableElts {
-		switch item := elt.Node.(type) {
-		case *pg.Node_ColumnDef:
-			if err := p.addColumn(table, item.ColumnDef); err != nil {
+		if def := elt.GetColumnDef(); def != nil {
+			if err := p.addColumn(cat, table, def); err != nil {
 				return err
 			}
-		case *pg.Node_Constraint:
-			p.handleTableConstraint(table, item.Constraint)
+		}
+	}
+	// INCLUDE can reference a column declared after the constraint.
+	for _, elt := range n.TableElts {
+		if constraint := elt.GetConstraint(); constraint != nil {
+			p.handleTableConstraint(cat, table, constraint)
 		}
 	}
 
@@ -218,7 +224,7 @@ func syncPostgresPrimaryKey(table *catalog.Table) {
 
 // Inline constraints need the same structured references for both CREATE
 // TABLE and ALTER TABLE ADD COLUMN as their table-level equivalents.
-func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) error {
+func (p *postgresParser) addColumn(cat *catalog.Catalog, table *catalog.Table, def *pg.ColumnDef) error {
 	col := p.convertColumnDef(def)
 	if col == nil {
 		return nil
@@ -256,34 +262,49 @@ func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) erro
 				table.ForeignKeys = append(table.ForeignKeys, fk)
 			}
 		case pg.ConstrType_CONSTR_PRIMARY:
-			p.declarePrimaryKey(table, &catalog.PrimaryKey{Name: c.Conname, Columns: []string{col.Name}}, "")
+			p.declarePrimaryKey(table, &catalog.PrimaryKey{Name: c.Conname, Columns: []string{col.Name}})
 		case pg.ConstrType_CONSTR_UNIQUE:
-			table.Uniques = append(table.Uniques, &catalog.UniqueConstraint{Name: c.Conname, Columns: []string{col.Name}})
+			p.declareUnique(table, &catalog.UniqueConstraint{Name: c.Conname, Columns: []string{col.Name}}, postgresIndexInfo{})
 		case pg.ConstrType_CONSTR_CHECK:
-			p.handleTableConstraint(table, c)
+			p.handleTableConstraint(cat, table, c)
 		}
 	}
 	return nil
 }
 
 // handleTableConstraint processes a table-level constraint node.
-func (p *postgresParser) handleTableConstraint(table *catalog.Table, n *pg.Constraint) {
+func (p *postgresParser) handleTableConstraint(cat *catalog.Catalog, table *catalog.Table, n *pg.Constraint) {
 	if n == nil {
 		return
 	}
 	switch n.Contype {
-	case pg.ConstrType_CONSTR_PRIMARY:
-		pk := &catalog.PrimaryKey{Name: n.Conname}
-		for _, key := range n.Keys {
-			pk.Columns = append(pk.Columns, pgStringVal(key))
+	case pg.ConstrType_CONSTR_PRIMARY, pg.ConstrType_CONSTR_UNIQUE:
+		name := cmp.Or(n.Conname, n.Indexname)
+		var columns []string
+		var unresolved string
+		var info postgresIndexInfo
+		if n.Indexname != "" {
+			idx, reason := p.adoptIndex(cat, table, n.Indexname)
+			unresolved = reason
+			if idx != nil {
+				columns = slices.Clone(idx.Columns)
+				info = p.indexes[idx]
+			}
+		} else {
+			for _, key := range n.Keys {
+				columns = append(columns, pgStringVal(key))
+			}
+			for _, col := range n.Including {
+				info.include(table, pgStringVal(col))
+			}
 		}
-		p.declarePrimaryKey(table, pk, n.Indexname)
-	case pg.ConstrType_CONSTR_UNIQUE:
-		uc := &catalog.UniqueConstraint{Name: n.Conname}
-		for _, key := range n.Keys {
-			uc.Columns = append(uc.Columns, pgStringVal(key))
+		if n.Contype == pg.ConstrType_CONSTR_PRIMARY {
+			pk := &catalog.PrimaryKey{Name: name, Columns: columns, Unresolved: unresolved}
+			p.indexes[pk] = info
+			p.declarePrimaryKey(table, pk)
+		} else {
+			p.declareUnique(table, &catalog.UniqueConstraint{Name: name, Columns: columns}, info)
 		}
-		table.Uniques = append(table.Uniques, uc)
 	case pg.ConstrType_CONSTR_FOREIGN:
 		fk := p.convertForeignKey(n)
 		if fk != nil {
@@ -546,7 +567,7 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 		switch c.Subtype {
 		case pg.AlterTableType_AT_AddColumn:
 			if def := c.Def.GetColumnDef(); def != nil && !slices.ContainsFunc(table.Columns, func(col *catalog.Column) bool { return col.Name == def.Colname }) {
-				if err := p.addColumn(table, def); err != nil {
+				if err := p.addColumn(cat, table, def); err != nil {
 					return err
 				}
 			}
@@ -555,7 +576,7 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 				return fmt.Errorf("identity column %q.%q: %w", table.Name, c.Name, err)
 			}
 		case pg.AlterTableType_AT_DropColumn:
-			if err := dropPostgresColumn(cat, table, c.Name, c.Behavior == pg.DropBehavior_DROP_CASCADE); err != nil {
+			if err := p.dropPostgresColumn(cat, table, c.Name, c.Behavior == pg.DropBehavior_DROP_CASCADE); err != nil {
 				return fmt.Errorf("drop column %q.%q: %w", table.Name, c.Name, err)
 			}
 		case pg.AlterTableType_AT_SetNotNull:
@@ -625,7 +646,7 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 			}
 		case pg.AlterTableType_AT_AddConstraint:
 			if constraint, ok := c.Def.Node.(*pg.Node_Constraint); ok {
-				p.handleTableConstraint(table, constraint.Constraint)
+				p.handleTableConstraint(cat, table, constraint.Constraint)
 			}
 		case pg.AlterTableType_AT_DropConstraint:
 			p.dropConstraint(table, c.Name)
@@ -649,6 +670,7 @@ func (p *postgresParser) handleCreateIndex(cat *catalog.Catalog, n *pg.IndexStmt
 		return
 	}
 
+	var info postgresIndexInfo
 	idx := &catalog.Index{
 		Name:        n.Idxname,
 		IsUnique:    n.Unique,
@@ -670,12 +692,46 @@ func (p *postgresParser) handleCreateIndex(cat *catalog.Catalog, n *pg.IndexStmt
 		}
 	}
 
+	// INCLUDE columns do not participate in the key, but dropping one drops
+	// the index. Keep column pointers so renames preserve that dependency.
+	for _, param := range n.IndexIncludingParams {
+		info.include(table, param.GetIndexElem().GetName())
+	}
+
 	// Partial index WHERE clause
 	if n.WhereClause != nil {
 		idx.Where = deparseExpr(n.WhereClause)
 	}
 
+	if idx.Name == "" {
+		info.implicitName = info.defaultName(table.Name, idx.Columns, "_idx")
+	} else if idx.IfNotExists {
+		prev, matches, uncertain := p.lookupIndex(cat, schemaName, idx.Name)
+		if matches != 0 {
+			p.checkRepeatedIndex(table, prev, idx, info)
+			return
+		}
+		info.ambiguous = uncertain
+	}
+	p.indexes[idx] = info
 	table.Indexes = append(table.Indexes, idx)
+}
+
+// An untracked relation (e.g. a serial sequence) could have blocked the
+// first conditional CREATE and disappeared before this one. Identical
+// replays are safe whichever declaration took effect.
+func (p *postgresParser) checkRepeatedIndex(table *catalog.Table, prev, next *catalog.Index, info postgresIndexInfo) {
+	if prev == nil || !prev.IfNotExists {
+		return
+	}
+	old := p.indexes[prev]
+	if slices.Contains(table.Indexes, prev) && slices.Equal(prev.Columns, next.Columns) &&
+		slices.Equal(old.included, info.included) && maps.Equal(prev.Expressions, next.Expressions) &&
+		prev.IsUnique == next.IsUnique && prev.Where == next.Where {
+		return
+	}
+	old.ambiguous = true
+	p.indexes[prev] = old
 }
 
 func (p *postgresParser) handleCreateExtension(cat *catalog.Catalog, n *pg.CreateExtensionStmt) {
@@ -753,24 +809,27 @@ func (p *postgresParser) handleDrop(cat *catalog.Catalog, n *pg.DropStmt) {
 				}
 			}
 		}
-	case pg.ObjectType_OBJECT_INDEX:
+	case pg.ObjectType_OBJECT_INDEX, pg.ObjectType_OBJECT_SEQUENCE, pg.ObjectType_OBJECT_MATVIEW, pg.ObjectType_OBJECT_FOREIGN_TABLE:
 		for _, obj := range n.Objects {
 			if list, ok := obj.Node.(*pg.Node_List); ok {
-				schemaName, idxName := pgParseQualifiedName(list.List)
-				for _, s := range cat.Schemas {
-					if s.Name != cmp.Or(schemaName, cat.DefaultSchema) {
-						continue
-					}
-					for _, t := range s.Tables {
-						for i, idx := range t.Indexes {
-							if idx.Name == idxName {
-								t.Indexes = append(t.Indexes[:i], t.Indexes[i+1:]...)
-								break
-							}
-						}
-					}
-				}
+				schemaName, name := pgParseQualifiedName(list.List)
+				dropPostgresIndex(cat, cmp.Or(schemaName, cat.DefaultSchema), name)
 			}
+		}
+	}
+}
+
+// A sequence, materialized view or foreign table can have blocked CREATE
+// INDEX IF NOT EXISTS. Once that name is freed, any such entry is stale.
+func dropPostgresIndex(cat *catalog.Catalog, schema, name string) {
+	for _, s := range cat.Schemas {
+		if s.Name != schema {
+			continue
+		}
+		for _, table := range s.Tables {
+			table.Indexes = slices.DeleteFunc(table.Indexes, func(idx *catalog.Index) bool {
+				return idx.Name == name
+			})
 		}
 	}
 }
@@ -785,7 +844,7 @@ func (p *postgresParser) dropConstraint(table *catalog.Table, name string) {
 		return
 	}
 	for i, u := range table.Uniques {
-		if u.Name == name {
+		if p.uniqueName(u) == name {
 			table.Uniques = append(table.Uniques[:i], table.Uniques[i+1:]...)
 			return
 		}

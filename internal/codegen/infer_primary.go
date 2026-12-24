@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/tkcrm/pgxgen/internal/codegen/crud"
 	"github.com/tkcrm/pgxgen/internal/config"
 )
 
@@ -20,9 +21,23 @@ func (o *Orchestrator) resolvePrimaryKeys(ctx context.Context, in *schemaInput) 
 			return err
 		}
 		key := settings.Key
-		cols, err := in.catalog.PrimaryKeyColumns(key)
+		var cols []string
+		source, err := in.catalog.UniqueTable(key)
+		if err == nil {
+			cols, err = source.PrimaryKeyColumns()
+		}
 		if err != nil {
 			return fmt.Errorf("tables.%s.infer_primary_key: %w. Specify primary_column or primary_columns, or set infer_primary_key: false and configure filters", key, err)
+		}
+		if in.schema.Engine == "sqlite" {
+			for _, col := range source.Columns {
+				if !col.IsPrimary {
+					continue
+				}
+				if err := crud.ValidateSQLiteNumericKey(col); err != nil {
+					return fmt.Errorf("tables.%s.infer_primary_key: %w", key, err)
+				}
+			}
 		}
 		if tables == nil {
 			tables = maps.Clone(in.schema.Tables)

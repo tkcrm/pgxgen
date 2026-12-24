@@ -72,8 +72,15 @@ func (g *Generator) cursorColumns(table string, id identifiers, columns []string
 			return nil, fmt.Errorf("columns[%d] duplicate column %q", i, column)
 		case col.IsNullable():
 			return nil, fmt.Errorf("columns[%d] %q is nullable", i, column)
-		case id.dialect == "sqlite" && sqliteCursorTime(col.Type):
-			return nil, fmt.Errorf("columns[%d] %q uses SQLite %s, which may lose precision or formatting on round trip, use INTEGER epoch values or fixed-width TEXT", i, column, col.Type)
+		case id.dialect == "sqlite":
+			if err := ValidateSQLiteNumericKey(col); err != nil {
+				return nil, fmt.Errorf("columns[%d] %w", i, err)
+			}
+			// Drivers can rebind timestamps ending in .000 without the fraction.
+			switch sqliteBaseType(col.Type) {
+			case "DATE", "DATETIME", "TIMESTAMP":
+				return nil, fmt.Errorf("columns[%d] %q uses SQLite %s, which may lose precision or formatting on round trip, use INTEGER epoch values or fixed-width TEXT", i, column, col.Type)
+			}
 		}
 		names = append(names, name)
 	}
@@ -87,15 +94,20 @@ func (g *Generator) cursorColumns(table string, id identifiers, columns []string
 	return names, nil
 }
 
-// A driver can rebind a timestamp ending in .000 without its fraction.
-// The text no longer compares equal to the last row on the previous page.
-func sqliteCursorTime(typ string) bool {
+func sqliteBaseType(typ string) string {
 	base, _, _ := strings.Cut(typ, "(")
-	switch strings.ToUpper(strings.Trim(base, " []`'\"")) {
-	case "DATE", "DATETIME", "TIMESTAMP":
-		return true
+	return strings.ToUpper(strings.Trim(base, " []`'\""))
+}
+
+// ValidateSQLiteNumericKey rejects keys that can round to a different row.
+// Both sqlc and the shared model mapper use float64 for decimal-prefixed types.
+// A Go override alone cannot guarantee how SQLite stores and rebinds a value.
+func ValidateSQLiteNumericKey(col *catalog.Column) error {
+	base := sqliteBaseType(col.Type)
+	if base == "NUMERIC" || strings.HasPrefix(base, "DECIMAL") {
+		return fmt.Errorf("column %q uses SQLite %s, which can lose precision in float64. Use INTEGER for whole numbers", col.Name, col.Type)
 	}
-	return false
+	return nil
 }
 
 // sqlc can infer the wrong types or omit arguments for row comparisons.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/format"
 	"maps"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -392,6 +393,70 @@ func typeOverride(cfg *config.ModelsConfig, tableName string, col *catalog.Colum
 		}
 	}
 	return fieldType{}, "engine mapping"
+}
+
+// SQLiteFloatOverride checks both shared fields and sqlc query types. sqlc
+// compares db_type exactly and supports wildcards in column overrides.
+// Shared models use normalized type names and exact column names.
+func SQLiteFloatOverride(s *config.SchemaConfig, table *catalog.Table, col *catalog.Column) string {
+	var overrides config.SqlcOverridesConfig
+	if s.Sqlc != nil && s.Sqlc.Overrides != nil {
+		overrides = *s.Sqlc.Overrides
+	}
+	schema := cmp.Or(table.Schema, "main")
+	if s.Models != nil {
+		overrides.Columns = overrides.QualifiedColumns("main")
+		if !slices.Contains(s.Models.SkipTables, table.Name) {
+			typ, _ := typeOverride(s.Models, schema+"."+table.Name, col, &overrides)
+			if name := typ.floatName(); name != "" {
+				return name
+			}
+		}
+	}
+	for _, o := range overrides.Columns {
+		if o.GoType != nil && sqliteColumnMatches(o.Column, schema, table.Name, cmp.Or(col.SQLCName, col.Name)) {
+			return sqlcFieldType(o.GoType).floatName()
+		}
+	}
+	for _, o := range overrides.Types {
+		if o.DbType == col.Type && o.Nullable == !col.NotNull {
+			return sqlcFieldType(o.GoType).floatName()
+		}
+	}
+	return ""
+}
+
+func (t fieldType) floatName() string {
+	if t.slice || t.importPath != "" && t.importPath != "database/sql" {
+		return ""
+	}
+	name := strings.TrimLeft(strings.Join(strings.Fields(t.name), ""), "*")
+	if t.importPath == "database/sql" {
+		name = "sql." + strings.TrimPrefix(name, cmp.Or(t.qualifier, "sql")+".")
+	} else if suffix, ok := strings.CutPrefix(name, "database/sql."); ok {
+		name = "sql." + suffix
+	}
+	switch name {
+	case "float32", "float64", "sql.NullFloat64", "sql.Null[float32]", "sql.Null[float64]":
+		return name
+	}
+	return ""
+}
+
+func sqliteColumnMatches(pattern, schema, table, column string) bool {
+	parts := strings.Split(pattern, ".")
+	target := []string{"", schema, table, column}
+	if len(parts) == 2 && schema != "main" || len(parts) < 2 || len(parts) > len(target) {
+		return false
+	}
+	for i, part := range parts {
+		// sqlc treats brackets literally and matches * and ? per component.
+		part = strings.ReplaceAll(part, "[", `\[`)
+		if ok, _ := path.Match(part, target[len(target)-len(parts)+i]); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ModelKey applies the schema prefix and inflection before an explicit rename.

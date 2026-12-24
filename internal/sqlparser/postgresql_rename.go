@@ -23,7 +23,11 @@ func (p *postgresParser) handleRename(cat *catalog.Catalog, n *pg.RenameStmt) er
 		return nil
 	}
 	schema := cmp.Or(n.Relation.Schemaname, cat.DefaultSchema)
-	if n.RenameType == pg.ObjectType_OBJECT_INDEX {
+	switch n.RenameType {
+	case pg.ObjectType_OBJECT_SEQUENCE, pg.ObjectType_OBJECT_MATVIEW, pg.ObjectType_OBJECT_FOREIGN_TABLE:
+		dropPostgresIndex(cat, schema, n.Relation.Relname)
+		return nil
+	case pg.ObjectType_OBJECT_INDEX:
 		p.renameKeyIndex(cat, schema, n.Relation.Relname, n.Newname)
 		return nil
 	}
@@ -38,6 +42,11 @@ func (p *postgresParser) handleRename(cat *catalog.Catalog, n *pg.RenameStmt) er
 	case pg.ObjectType_OBJECT_TABCONSTRAINT:
 		if p.primaryKeyMatches(table.PrimaryKey, n.Subname) {
 			table.PrimaryKey.Name = n.Newname
+		}
+		for _, unique := range table.Uniques {
+			if p.uniqueName(unique) == n.Subname {
+				unique.Name = n.Newname
+			}
 		}
 		return nil
 	case pg.ObjectType_OBJECT_TABLE:
@@ -168,8 +177,9 @@ func visitPostgresExpr(expr, schema, table string, visit func([]*pg.Node)) (*pg.
 	return node, err
 }
 
-func dropPostgresColumn(cat *catalog.Catalog, table *catalog.Table, name string, cascade bool) error {
-	if !slices.ContainsFunc(table.Columns, func(c *catalog.Column) bool { return c.Name == name }) {
+func (p *postgresParser) dropPostgresColumn(cat *catalog.Catalog, table *catalog.Table, name string, cascade bool) error {
+	column := slices.IndexFunc(table.Columns, func(c *catalog.Column) bool { return c.Name == name })
+	if column < 0 {
 		return nil
 	}
 	var visitErr error
@@ -198,6 +208,9 @@ func dropPostgresColumn(cat *catalog.Catalog, table *catalog.Table, name string,
 	}
 	table.Checks = slices.DeleteFunc(table.Checks, func(check *catalog.CheckConstraint) bool { return references(check.Expression) })
 	table.Indexes = slices.DeleteFunc(table.Indexes, func(idx *catalog.Index) bool {
+		if slices.Contains(p.indexes[idx].included, table.Columns[column]) {
+			return true
+		}
 		for i, col := range idx.Columns {
 			if idx.Expressions[i] {
 				if references(col) {
@@ -212,9 +225,13 @@ func dropPostgresColumn(cat *catalog.Catalog, table *catalog.Table, name string,
 	if visitErr != nil {
 		return fmt.Errorf("cannot safely determine expression dependencies: %w", visitErr)
 	}
-	table.Columns = slices.DeleteFunc(table.Columns, func(col *catalog.Column) bool { return col.Name == name })
-	table.Uniques = slices.DeleteFunc(table.Uniques, func(u *catalog.UniqueConstraint) bool { return slices.Contains(u.Columns, name) })
-	dropsPrimary := table.PrimaryKey != nil && slices.Contains(table.PrimaryKey.Columns, name)
+	dropped := table.Columns[column]
+	table.Columns = slices.Delete(table.Columns, column, column+1)
+	table.Uniques = slices.DeleteFunc(table.Uniques, func(u *catalog.UniqueConstraint) bool {
+		return slices.Contains(u.Columns, name) || slices.Contains(p.indexes[u].included, dropped)
+	})
+	pk := table.PrimaryKey
+	dropsPrimary := pk != nil && (slices.Contains(pk.Columns, name) || slices.Contains(p.indexes[pk].included, dropped))
 	if dropsPrimary {
 		table.PrimaryKey = nil
 	}
@@ -230,7 +247,7 @@ func dropPostgresColumn(cat *catalog.Catalog, table *catalog.Table, name string,
 	}
 	for _, column := range dependent {
 		// PostgreSQL generated columns cannot reference other generated columns.
-		if err := dropPostgresColumn(cat, table, column, false); err != nil {
+		if err := p.dropPostgresColumn(cat, table, column, false); err != nil {
 			return err
 		}
 	}

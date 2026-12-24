@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"go/token"
+	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -26,6 +28,7 @@ type generationPlan struct {
 	steps            []generationStep
 	constants        []constants.Package
 	owners, packages map[string]string // physical file or directory -> owner or package name
+	protected        fileRegistry
 	cleanup          *cleanupPlan
 	dryRun, debug    bool
 }
@@ -69,6 +72,9 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 		return name
 	})
 
+	if err := checkInputPath(o.configPath); err != nil {
+		return nil, err
+	}
 	cleanup, err := o.loadCleanup(opts)
 	if err != nil {
 		return nil, err
@@ -193,20 +199,44 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 	var removed sqlcgen.QueryOverlay
 	var stale map[string]bool
 	if cleanup != nil {
+		// Prior records are reserved for cleanup, but may still be read
+		// as sqlc inputs when CRUD generation is not selected.
+		plan.owners = maps.Clone(outputs.files)
 		removed = make(sqlcgen.QueryOverlay)
 		stale = make(map[string]bool)
 		if err := cleanup.plan(ctx, plan.inputs, outputs, planned, removed, stale); err != nil {
 			return nil, fmt.Errorf("auto_clean: %w", err)
 		}
 	}
+	if err := o.protectInputs(ctx, plan, outputs); err != nil {
+		return nil, err
+	}
+	checkQuery := func(dest string, info os.FileInfo, owner string) error {
+		if _, generated := planned[dest]; generated {
+			return nil
+		}
+		if prev := plan.owners[dest]; prev != "" {
+			return outputConflict(dest, prev, owner)
+		}
+		if err := outputs.checkAlias(dest, info, owner); err != nil {
+			return err
+		}
+		plan.protected.record(dest, info, owner)
+		return nil
+	}
 	for _, input := range plan.inputs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if input.sqlc == nil {
+			if input.schema.Sqlc != nil && len(outputs.existing) > 0 && (opts.includes("models") || opts.includes("constants")) {
+				if err := o.checkPartialQueries(ctx, input, checkQuery); err != nil {
+					return nil, fmt.Errorf("schema %q: check SQL inputs: %w", input.schema.Name, err)
+				}
+			}
 			continue
 		}
-		if err := input.sqlc.SelectQueries(ctx, o.configDir, planned, removed, stale, outputs.checkAlias); err != nil {
+		if err := input.sqlc.SelectQueries(ctx, o.configDir, planned, removed, stale, checkQuery); err != nil {
 			return nil, fmt.Errorf("schema %q: queries_dir: %w", input.schema.Name, err)
 		}
 		plan.steps = append(plan.steps, generationStep{stage: "sqlc", input: input})
@@ -219,6 +249,13 @@ func (o *Orchestrator) prepare(ctx context.Context, opts GenerateOpts) (*generat
 
 // parseSchema parses SQL files once and returns the catalog.
 func (o *Orchestrator) parseSchema(schema *config.SchemaConfig) (*schemaInput, error) {
+	raw := schema.SchemaDir
+	if !filepath.IsAbs(raw) {
+		raw = o.configDir + string(filepath.Separator) + raw
+	}
+	if err := checkInputPath(raw); err != nil {
+		return nil, err
+	}
 	schemaDir := o.resolvePath(schema.SchemaDir)
 
 	parser, err := sqlparser.NewParser(schema.Engine)
