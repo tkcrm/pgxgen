@@ -42,7 +42,7 @@ pgxgen generates CRUD SQL, Go models, and sqlc query code from a single `pgxgen.
 
 ### When the user asks about pgxgen configuration
 
-1. Read `references/config.md` for the complete v2 config reference
+1. Read `references/config.md` for v2 layouts, defaults and examples. Use the JSON Schema for the field list
 2. Check the user's existing `pgxgen.yaml` if present
 3. Suggest config based on their database engine and project layout
 
@@ -55,7 +55,7 @@ pgxgen generates CRUD SQL, Go models, and sqlc query code from a single `pgxgen.
 ### When the user asks about type mapping or Go models
 
 1. Read `references/type-mapping.md` for SQL-to-Go type tables per engine
-2. Type resolution priority: sqlc column overrides > sqlc type overrides > models.type_overrides > default typemap > pointer replacement
+2. Type resolution priority is sqlc column overrides, sqlc type overrides, models.type_overrides, then the engine mapping. Pointer support varies by type and driver.
 3. The `sql_package` setting (pgx/v5, pgx/v4, database/sql) affects nullable type mapping
 
 ### When the user asks about CLI commands
@@ -63,7 +63,7 @@ pgxgen generates CRUD SQL, Go models, and sqlc query code from a single `pgxgen.
 1. Read `references/cli.md` for all commands, flags, and usage
 2. Use `pgxgen generate` to run all configured generators
 3. `generate --dry-run` previews pgxgen writes and skips sqlc. Use `--debug` for timing
-4. `pgxgen schema <path>` outputs consolidated DDL from migrations (standalone, no config needed)
+4. `pgxgen schema <path>` outputs PostgreSQL or SQLite DDL without a config
 5. `pgxgen fmt <path>` formats SQL files with confirmation prompt (standalone, no config needed)
 
 ### When the user needs to write or modify pgxgen.yaml
@@ -105,6 +105,10 @@ pgxgen generate
 ```
 
 ## Examples
+
+For a complete, current config, run `pgxgen example --engine <engine>`
+with `postgresql`, `mysql` or `sqlite`. Adapt the migration path and tables
+before generating. The reference pages are generated from the user guides.
 
 **Example 1: User asks "Add a users table with CRUD to my pgxgen config"**
 

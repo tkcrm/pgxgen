@@ -1,16 +1,91 @@
-# SQL to Go Type Mapping
+<!-- Generated from docs/models.md by make docs. DO NOT EDIT. -->
 
-pgxgen maps SQL column types to Go types based on the database engine, nullability, and configured `sql_package`.
+# Go models and typed SQL names
 
-## Type Resolution Priority
+Use `models` under a schema to generate Go structs for tables and views,
+plus PostgreSQL enum types. Run `pgxgen generate models` for standalone
+models or `pgxgen generate` to include configured query generation.
 
-When resolving a column's Go type, pgxgen checks in this order (highest priority first):
+## Share models across query packages
 
-1. **sqlc column overrides** — per-column `go_type` in `sqlc.overrides.columns`
-2. **sqlc type overrides** — `db_type` → `go_type` in `sqlc.overrides.types`
-3. **models type_overrides** — `sql_type` → `go_type` in `models.type_overrides`
-4. **Default typemap** — engine-specific built-in mapping (tables below)
-5. **Pointer replacement** — when `models.emit_pointers_for_null` is set, the resolved nullable wrapper type is replaced with a `*T` pointer (see the "Nullable (pointers)" columns below)
+```yaml
+models:
+  output_dir: internal/domain
+  package_name: domain
+  output_file_name: models_gen.go
+  sql_package: pgx/v5
+  emit_db_tags: true
+  emit_json_tags: true
+  custom_tags:
+    - name: validate
+      format: required
+sqlc:
+  defaults:
+    sql_package: pgx/v5
+    emit_interface: true
+  overrides:
+    rename: { api_key: APIKey }
+```
+
+Set `models.output_dir` and `models.package_name`. The filename defaults to
+`models.go`. pgxgen infers the import path from the nearest enclosing
+`go.mod` above the output directory. Set `models.package_path` to override
+it. Keep the model directory separate from the sqlc output directory.
+
+When both `models` and `sqlc` are present, the query packages import shared
+models under the alias `models`. Without `models`, sqlc emits local models.
+Set `skip_tables` (tables or views) or `skip_enums` to omit specific names.
+Provide any omitted types still referenced by queries in a handwritten file.
+
+The `db` and `json` tags use SQL column names. They can also be enabled by
+sqlc defaults. Custom tags apply to non-nullable columns. For a specific
+column, set `go_struct_tag` in `sqlc.overrides.columns`.
+`include_struct_comments` adds a Swagger `@name` comment.
+
+## Names and enums
+
+The lowercase word `id` becomes `ID`. For example, `user_id` becomes `UserID`,
+`role_ids` becomes `RoleIds` and `identity` becomes `Identity`.
+Model names use the singular table key unless `sqlc.defaults.emit_exact_table_names`
+is enabled. A PostgreSQL table `shop.orders` in a non-default schema becomes
+`ShopOrder`. The enum `shop.order_status` becomes `ShopOrderStatus`.
+
+Use `sqlc.overrides.rename` to set exported Go names. Column keys are raw SQL
+names. The key for a singular model is the singularized table key, for example
+`shop_order`. Enum types and values have separate keys such as `user_status`
+and `user_status_active`. Provide a handwritten nullable enum wrapper through
+`models.custom_types` to suppress generation of the matching `Null...` type.
+
+## Typed constants
+
+Set `defaults.constants.include_column_names: true` and configure a Go output
+directory. Each package gets one `constants_gen.go` without imports.
+
+```go
+table := TableUsers.String()        // "users"
+column := ColumnUsersID.String()    // "id"
+columns := UsersColumns().Strings() // SQL column names in schema order
+```
+
+Each call returns a fresh list. For `shop.orders`, use `TableShopOrders`,
+`ColumnShopOrdersID` and `ShopOrdersColumns()`. Set
+`constants: {include_column_names: false}` on a table for just its table name.
+Table constants use the original table key with dots replaced by underscores
+when matching renames. SQL values stay unchanged.
+
+## Type resolution
+
+pgxgen checks column-specific `sqlc.overrides.columns`, then
+`sqlc.overrides.types`, then `models.type_overrides`, then the engine's
+built-in mapping. Prefer sqlc overrides when models and queries need the same
+custom Go type. Define local types in a separate file in the models package,
+list them in `models.custom_types` and use `go_type: {type: MyType}`.
+
+Use `models.emit_pointers_for_null` for supported nullable types. For PostgreSQL
+this option applies to pgx only. The pointer column applies to both pgx versions
+for integers, floats, strings and booleans. For dates, timestamps, intervals
+and UUIDs it applies only to pgx/v4. pgx/v5 keeps its native types for these
+columns. Both pgx versions use `pgtype.Numeric` for numeric and money.
 
 ## PostgreSQL Type Mapping
 
@@ -28,7 +103,7 @@ When resolving a column's Go type, pgxgen checks in this order (highest priority
 | ------------------------ | --------------------------------------- | ----------------- | ----------------------- | ------------------- |
 | real, float4             | `float32`                               | `pgtype.Float4`   | `sql.NullFloat64`       | `*float32`          |
 | double precision, float8 | `float64`                               | `pgtype.Float8`   | `sql.NullFloat64`       | `*float64`          |
-| numeric, money           | `pgtype.Numeric` (pgx) / `string` (sql) | `pgtype.Numeric`  | `sql.NullString`        | `*string`           |
+| numeric, money           | `pgtype.Numeric` (pgx) / `string` (sql) | `pgtype.Numeric`  | `sql.NullString`        | `pgtype.Numeric`    |
 
 ### Strings
 
@@ -95,7 +170,7 @@ When resolving a column's Go type, pgxgen checks in this order (highest priority
 | ------------- | ------------------------ | --------------- | --------------------------- |
 | hstore        | `pgtype.Hstore`          | `pgtype.Hstore` | `any`               |
 | bit, varbit   | `pgtype.Bits`            | `pgtype.Varbit` | `any`               |
-| ltree, lquery | `string` / `pgtype.Text` | `string`        | `string` / `sql.NullString` |
+| ltree, lquery | `string` / `pgtype.Text` | `string` / `sql.NullString` | `string` / `sql.NullString` |
 
 ### Enums
 
@@ -145,13 +220,12 @@ MySQL supports unsigned types — `uint8`, `uint16`, `uint32`, `uint64` for unsi
 ```yaml
 models:
   type_overrides:
-    - sql_type: uuid
-      go_type: uuid.UUID
-      import: github.com/google/uuid
-    - sql_type: numeric
-      go_type: decimal.Decimal
-      import: github.com/shopspring/decimal
+    - sql_type: timestamptz
+      go_type: time.Time
 ```
+
+Model overrides match the SQL type regardless of nullability. Use sqlc
+overrides for separate nullable mappings or third-party imports.
 
 ### In sqlc overrides
 

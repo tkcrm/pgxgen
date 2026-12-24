@@ -538,3 +538,21 @@ func TestPg_ViewStructGenerated(t *testing.T) {
 	assert.Contains(t, output, "\tEmail string ")
 	assert.Contains(t, output, "\tFirstName string ")
 }
+
+func TestPgTypeImportMatchesDriver(t *testing.T) {
+	for _, tc := range []struct{ driver, want, avoid string }{
+		{"pgx/v4", "github.com/jackc/pgtype", "github.com/jackc/pgx/v5/pgtype"},
+		{"pgx/v5", "github.com/jackc/pgx/v5/pgtype", "github.com/jackc/pgtype"},
+	} {
+		t.Run(tc.driver, func(t *testing.T) {
+			schema := &config.SchemaConfig{
+				Engine: "postgresql",
+				Models: &config.ModelsConfig{PackageName: "models", SqlPackage: tc.driver},
+			}
+			output, err := Generate(schema, newPgTestCatalog())
+			require.NoError(t, err)
+			assert.Contains(t, string(output), tc.want)
+			assert.NotContains(t, string(output), tc.avoid)
+		})
+	}
+}

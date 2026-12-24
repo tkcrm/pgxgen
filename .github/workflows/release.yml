@@ -134,6 +134,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # Prepend the matching migration guide without replacing the changelog.
+          args=(release --clean)
+          notes=".github/release-notes/$CURRENT_TAG.md"
+          if [[ "$CURRENT_TAG" != */* && -f "$notes" ]]; then
+            args+=(--release-header "$notes")
+          fi
+
           docker run --rm \
             -e GITHUB_TOKEN \
             -e GORELEASER_CURRENT_TAG="$CURRENT_TAG" \
@@ -144,7 +151,7 @@ jobs:
             -v "$GITHUB_WORKSPACE:/src" \
             -w /src \
             "$GORELEASER_CROSS_IMAGE" \
-            release --clean
+            "${args[@]}"
 
   homebrew:
     name: Open the version bump in the Homebrew tap

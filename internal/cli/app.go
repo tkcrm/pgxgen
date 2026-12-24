@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/tkcrm/pgxgen/internal/codegen"
 	"github.com/tkcrm/pgxgen/internal/config"
+	"github.com/tkcrm/pgxgen/internal/config/example"
 	"github.com/tkcrm/pgxgen/internal/ddlgen"
 	"github.com/tkcrm/pgxgen/internal/sqlfmt"
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/formatters"
@@ -325,60 +327,65 @@ func newInitCmd(l logger.Logger) *cli.Command {
 				return fmt.Errorf("%s already exists. Delete it first or use a different path", configPath)
 			}
 
-			reader := bufio.NewReader(os.Stdin)
+			reader := bufio.NewReader(cmd.Root().Reader)
+			ask := func(question, fallback string) (string, error) {
+				if _, err := fmt.Fprintf(cmd.Root().Writer, "%s [%s]: ", question, fallback); err != nil {
+					return "", fmt.Errorf("write prompt: %w", err)
+				}
+				answer, err := reader.ReadString('\n')
+				if err != nil && !errors.Is(err, io.EOF) {
+					return "", fmt.Errorf("read answer: %w", err)
+				}
+				return cmp.Or(strings.TrimSpace(answer), fallback), nil
+			}
 
-			// 1. Engine
-			fmt.Print("Database engine (postgresql/mysql/sqlite) [postgresql]: ")
-			engine, _ := reader.ReadString('\n')
-			engine = cmp.Or(strings.TrimSpace(engine), "postgresql")
-
-			// 2. Schema dir
-			defaultSchemaDir := "sql/migrations/" + engine
-			fmt.Printf("Schema directory [%s]: ", defaultSchemaDir)
-			schemaDir, _ := reader.ReadString('\n')
-			schemaDir = cmp.Or(strings.TrimSpace(schemaDir), defaultSchemaDir)
-
-			// 3. Queries dir prefix
-			defaultQueriesPrefix := "sql/queries/" + engine
-			fmt.Printf("Queries directory prefix [%s]: ", defaultQueriesPrefix)
-			queriesPrefix, _ := reader.ReadString('\n')
-			queriesPrefix = cmp.Or(strings.TrimSpace(queriesPrefix), defaultQueriesPrefix)
-
-			// 4. Output dir prefix
-			defaultOutputPrefix := "internal/store/repos"
-			fmt.Printf("Output directory prefix [%s]: ", defaultOutputPrefix)
-			outputPrefix, _ := reader.ReadString('\n')
-			outputPrefix = cmp.Or(strings.TrimSpace(outputPrefix), defaultOutputPrefix)
-
-			driver, returning := exampleDefaults(engine)
-
-			// 5. Models
-			fmt.Print("Generate Go models? (y/n) [y]: ")
-			modelsAnswer, _ := reader.ReadString('\n')
-			modelsAnswer = cmp.Or(strings.TrimSpace(strings.ToLower(modelsAnswer)), "y")
+			engine, err := ask("Database engine (postgresql/mysql/sqlite)", "postgresql")
+			if err != nil {
+				return err
+			}
+			defaults, err := example.ForEngine(engine)
+			if err != nil {
+				return err
+			}
+			schemaDir, err := ask("Schema directory", "sql/migrations/"+engine)
+			if err != nil {
+				return err
+			}
+			queriesPrefix, err := ask("Queries directory prefix", "sql/queries/"+engine)
+			if err != nil {
+				return err
+			}
+			outputPrefix, err := ask("Output directory prefix", "internal/store/repos")
+			if err != nil {
+				return err
+			}
+			modelsAnswer, err := ask("Generate Go models? (y/n)", "y")
+			if err != nil {
+				return err
+			}
+			sqlcAnswer, err := ask("Use sqlc for query code generation? (y/n)", "y")
+			if err != nil {
+				return err
+			}
 
 			modelsSection := ""
-			if modelsAnswer == "y" || modelsAnswer == "yes" {
+			if strings.EqualFold(modelsAnswer, "y") || strings.EqualFold(modelsAnswer, "yes") {
 				modelsSection = `
     models:
       output_dir: internal/models
       output_file_name: models_gen.go
       package_name: models
+      sql_package: ` + defaults.SQLPackage + `
       emit_json_tags: true
       emit_db_tags: true`
 			}
 
-			// 6. sqlc
-			fmt.Print("Use sqlc for query code generation? (y/n) [y]: ")
-			sqlcAnswer, _ := reader.ReadString('\n')
-			sqlcAnswer = cmp.Or(strings.TrimSpace(strings.ToLower(sqlcAnswer)), "y")
-
 			sqlcSection := ""
-			if sqlcAnswer == "y" || sqlcAnswer == "yes" {
+			if strings.EqualFold(sqlcAnswer, "y") || strings.EqualFold(sqlcAnswer, "yes") {
 				sqlcSection = `
     sqlc:
       defaults:
-        sql_package: ` + driver + `
+        sql_package: ` + defaults.SQLPackage + `
         emit_interface: true
         emit_json_tags: true
         emit_db_tags: true
@@ -388,16 +395,21 @@ func newInitCmd(l logger.Logger) *cli.Command {
         emit_all_enum_values: true`
 			}
 
+			returning := ""
+			if defaults.Returning {
+				returning = `
+            returning: "*"`
+			}
 			yaml := fmt.Sprintf(`version: "2"
 
 schemas:
   - name: main
     engine: %s
-    schema_dir: %s
+    schema_dir: %q
 %s%s
     defaults:
-      queries_dir_prefix: %s
-      output_dir_prefix: %s
+      queries_dir_prefix: %q
+      output_dir_prefix: %q
       crud:
         exclude_table_name: true
         methods:
@@ -449,7 +461,7 @@ func newWatchCmd(l logger.Logger) *cli.Command {
 func newExampleCmd(_ logger.Logger) *cli.Command {
 	return &cli.Command{
 		Name:  "example",
-		Usage: "Print an example v2 config with all features",
+		Usage: "Print a v2 configuration for the selected engine",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:  "engine",
@@ -458,121 +470,9 @@ func newExampleCmd(_ logger.Logger) *cli.Command {
 			},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
-			eng := cmd.String("engine")
-			fmt.Print(exampleConfig(eng))
-			return nil
+			return example.Write(cmd.Root().Writer, cmd.String("engine"))
 		},
 	}
-}
-
-// exampleDefaults keeps the interactive and printed configs in sync.
-func exampleDefaults(engine string) (driver, returning string) {
-	if engine == "postgresql" {
-		return "pgx/v5", `
-            returning: "*"`
-	}
-	return "database/sql", ""
-}
-
-func exampleConfig(engine string) string {
-	driver, returning := exampleDefaults(engine)
-	return fmt.Sprintf(`# pgxgen v2 configuration
-# Docs: https://github.com/tkcrm/pgxgen
-version: "2"
-
-schemas:
-  - name: main
-    engine: %s
-    schema_dir: sql/migrations/%s
-
-    # Go model generation
-    models:
-      output_dir: internal/models
-      output_file_name: models_gen.go
-      package_name: models
-      # package_path: inferred from the nearest go.mod
-      emit_json_tags: true
-      emit_db_tags: true
-      # custom_types: [MyCustomType]  # types defined in models package
-
-    # sqlc auto-generation (pgxgen generates sqlc.yaml automatically)
-    sqlc:
-      # keep_generated_config: true  # keep .pgxgen/sqlc.yaml after run (default: false)
-      defaults:
-        sql_package: %s
-        emit_interface: true
-        emit_json_tags: true
-        emit_db_tags: true
-        emit_empty_slices: true
-        emit_result_struct_pointers: true
-        emit_enum_valid_method: true
-        emit_all_enum_values: true
-      # overrides:
-      #   rename: { d: Params }
-      #   types:
-      #     - db_type: uuid
-      #       go_type: "github.com/google/uuid.UUID"
-      #   columns:
-      #     - column: users.email
-      #       go_struct_tag: 'validate:"required,email"'
-
-    # Defaults for all tables
-    defaults:
-      # Per-table repos: each table gets its own queries_dir and output_dir
-      queries_dir_prefix: sql/queries/%s
-      output_dir_prefix: internal/store/repos
-
-      # Single repo (uncomment to use instead of per-table):
-      # queries_dir: sql/queries
-      # output_dir: internal/store
-
-      crud:
-        exclude_table_name: true  # Get instead of GetUser
-        methods:
-          create:
-            skip_columns: [id, updated_at]
-            column_values: { created_at: "CURRENT_TIMESTAMP" }%s
-          update:
-            skip_columns: [id, created_at]
-            column_values: { updated_at: "CURRENT_TIMESTAMP" }%s
-      constants:
-        include_column_names: true
-
-    # Tables: unified crud + constants + sqlc per table
-    tables:
-      users:
-        primary_column: id
-        # soft_delete:
-        #   column: deleted_at
-        crud:
-          methods:
-            create: {}
-            update: {}
-            get: { name: GetByID }
-            delete: {}
-            find:
-              order: { by: created_at, direction: DESC }
-              limit: true
-            total: {}
-            exists:
-              where: { email: {} }
-            # batch_create:
-            #   skip_columns: [id, created_at]
-
-    # Custom SQL queries
-    # custom_queries:
-    #   - name: GetActiveUsers
-    #     type: many
-    #     table: users
-    #     sql: |
-    #       SELECT * FROM users
-    #       WHERE is_active = true
-    #       ORDER BY created_at DESC
-
-# Custom templates (optional)
-# templates:
-#   crud_dir: .pgxgen/templates/crud
-`, engine, engine, driver, engine, returning, returning)
 }
 
 func newVersionCmd(version string) *cli.Command {

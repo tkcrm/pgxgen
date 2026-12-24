@@ -1,0 +1,179 @@
+# Configuring pgxgen
+
+Start with `pgxgen init` for an existing project or print a working example
+with `pgxgen example --engine sqlite`. The engine can also be `postgresql`
+(the default) or `mysql`. Use one v2 `pgxgen.yaml` for all schemas.
+
+## Run a published example
+
+Download the matching YAML and SQL files from the examples table in the
+pgxgen README. In a new directory, save the YAML as `pgxgen.yaml` and the SQL
+as `sql/migrations/<engine>/001_users.sql`. Use the engine name exactly as it
+appears in the YAML. To try SQLite, start with both files in an empty directory.
+
+```sh
+go mod init example.org/shop
+mkdir -p sql/migrations/sqlite
+cp sqlite.sql sql/migrations/sqlite/001_users.sql
+cp sqlite.yaml pgxgen.yaml
+pgxgen validate
+pgxgen generate
+go mod tidy
+go build ./...
+```
+
+You can inspect the generated `users` queries in `sql/queries/sqlite/users/`,
+the shared model in `internal/models/` and the Go repository in
+`internal/store/repos/users/`. Generation reads files and needs no live database.
+
+## File structure
+
+The [JSON Schema](https://github.com/tkcrm/pgxgen/blob/master/schemas/pgxgen-schema.json)
+lists fields and accepted values. The examples include a YAML language server
+directive for editor completion. A minimal schema definition looks like this.
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/tkcrm/pgxgen/master/schemas/pgxgen-schema.json
+version: "2"
+schemas:
+  - name: main
+    engine: postgresql
+    schema_dir: sql/migrations/postgresql
+```
+
+Each entry in `schemas` has its own engine, inputs and output settings.
+Resolve relative paths from the directory containing `pgxgen.yaml`.
+`schema_dir` accepts a file or directory. Directory input reads SQL files in
+lexicographic order and skips `*.down.sql`. Use sortable migration names.
+
+The remaining snippets show sections of one schema unless marked otherwise.
+
+## Choose a repository layout
+
+For a package per table, set both prefixes.
+
+```yaml
+defaults:
+  queries_dir_prefix: sql/queries
+  output_dir_prefix: internal/store/repos
+  package_prefix: repo_
+```
+
+For `users`, SQL goes to `sql/queries/users` and Go to
+`internal/store/repos/repo_users`. The optional `package_prefix` and
+`package_suffix` affect Go output only.
+
+For one shared package, replace those settings with fixed paths.
+
+```yaml
+defaults:
+  queries_dir: sql/queries
+  output_dir: internal/store
+```
+
+Use distinct method names within a shared package. A table's `queries_dir`
+and `output_dir` override the corresponding defaults. Give different schemas
+distinct paths for query and model files that would otherwise collide.
+
+## Enable methods on tables
+
+```yaml
+defaults:
+  queries_dir_prefix: sql/queries
+  output_dir_prefix: internal/store/repos
+  crud:
+    methods:
+      create:
+        skip_columns: [id]
+  constants:
+    include_column_names: true
+tables:
+  users:
+    primary_column: id
+    crud:
+      methods:
+        create: {}
+        get: { name: GetByID }
+  posts:
+    primary_column: id
+    crud:
+      methods:
+        get: {}
+```
+
+Only `users` gets a create method. An empty object enables a method and
+inherits its configured defaults. Table-level `where` and `column_values`
+replace the entire inherited map. Setting `limit: false` or `returning: ""`
+does not clear an inherited limit or returning clause. Set these options
+only on the tables that need them if they vary across tables.
+
+**Specify a primary column or an explicit filter for updates and deletes.**
+Omitting both can produce a write that affects every row.
+
+For a PostgreSQL table outside the default schema, use a key like
+`shop.orders`. Create the schema in the migrations before creating its tables.
+SQL retains the qualified name. Per-table paths use `shop_orders`, while
+the Go names include `ShopOrder`, `GetShopOrder` and `TableShopOrders`.
+This keeps `orders` and `shop.orders` distinct.
+
+## Models and sqlc
+
+Enable `models` for shared Go types. Use a separate output directory for queries.
+Enable `sqlc` to compile SQL into Go. Both sections are optional.
+
+```yaml
+models:
+  output_dir: internal/models
+  package_name: models
+  sql_package: pgx/v5
+  emit_json_tags: true
+sqlc:
+  defaults:
+    sql_package: pgx/v5
+    emit_interface: true
+    emit_empty_slices: true
+    query_parameter_limit: 3
+  overrides:
+    rename: { api_key: APIKey }
+    columns:
+      - column: users.email
+        go_struct_tag: 'validate:"required,email"'
+```
+
+Use `database/sql` for MySQL and SQLite. For PostgreSQL keep the driver
+consistent in both sections. A table can override the parameter limit with
+`tables.users.sqlc.query_parameter_limit`. To inspect the generated sqlc
+configuration, set `sqlc.keep_generated_config: true`. The default removes
+`.pgxgen/sqlc.yaml` after the run and preserves other files in that directory.
+
+## Custom SQL and templates
+
+For a custom query, set `table` to use the table's resolved query directory.
+An explicit `output_dir` takes precedence and refers to **SQL output**.
+Ensure sqlc reads that directory.
+
+```yaml
+custom_queries:
+  - name: ListUserEmails
+    table: users
+    type: many
+    sql: |
+      SELECT email FROM users ORDER BY email;
+```
+
+To override a CRUD template, add a top-level `templates` section beside
+`schemas`. Paths can be absolute or relative to the config directory.
+
+```yaml
+templates:
+  crud_dir: .pgxgen/templates/crud
+```
+
+Place overrides at `<crud_dir>/<engine>/<method>.sql.tmpl`. For example,
+`postgresql/get.sql.tmpl` replaces the built-in PostgreSQL get template.
+Missing files fall back to embedded templates. Use `{{ .ReadWhere }}` in read
+templates to include the soft-delete condition.
+
+The loader accepts `defaults.crud.auto_clean` and `templates.models_dir`, but
+neither currently changes generation. Review stale SQL files manually after
+removing a table. Model generation renders Go directly.

@@ -1,224 +1,106 @@
-# pgxgen CLI Reference
+<!-- Generated from docs/cli.md by make docs. DO NOT EDIT. -->
 
-## Installation
+# pgxgen CLI
 
-```bash
-brew trust --tap tkcrm/tap
-brew install tkcrm/tap/pgxgen
-# or, with Go 1.27.3 or later:
-go install github.com/tkcrm/pgxgen/cmd/pgxgen@latest
-```
+Run `pgxgen --help` for the command list and `pgxgen <command> --help` for
+flags. The global `--config` option defaults to `pgxgen.yaml`. Put it before
+the command, for example `pgxgen --config db/pgxgen.yaml validate`.
 
-## Global Flags
+## Create a config
 
-| Flag        | Default       | Description                |
-| ----------- | ------------- | -------------------------- |
-| `--config`  | `pgxgen.yaml` | Path to pgxgen config file |
-| `--version` |               | Print version              |
-| `--help`    |               | Show help                  |
-
-## Commands
-
-### generate
-
-Generate code from schema. Default action generates everything.
-
-```bash
-pgxgen generate              # Generate all (crud + models + sqlc + constants)
-pgxgen generate crud         # CRUD SQL queries only
-pgxgen generate models       # Go models only
-pgxgen generate constants    # Go constants only
-pgxgen generate all          # Explicit "all" target
-```
-
-**Flags:**
-
-| Flag        | Description                                   |
-| ----------- | --------------------------------------------- |
-| `--dry-run` | Preview pgxgen writes and skip sqlc         |
-| `--debug`   | Show detailed timing for each generation step |
-
-**Examples:**
-
-```bash
-pgxgen generate --dry-run                    # Preview pgxgen writes without running sqlc
-pgxgen generate crud --debug                 # Generate CRUD with timing
-pgxgen --config custom.yaml generate         # Use custom config path
-```
-
-### validate
-
-Validate config and SQL schema. Useful for CI pipelines.
-
-```bash
-pgxgen validate
-```
-
-Checks:
-
-- Config YAML structure and required fields
-- `schema_dir` exists and contains parseable SQL files
-- Tables referenced in config exist in SQL schema
-- `primary_column` exists in its table
-
-### watch
-
-Watch schema files and regenerate on changes.
-
-```bash
-pgxgen watch
-```
-
-Monitors `.sql` files in all configured `schema_dir` paths. Triggers full regeneration on any change.
-
-### init
-
-Create `pgxgen.yaml` interactively.
-
-```bash
+```sh
 pgxgen init
 ```
 
-Prompts for: engine, schema directory, queries directory prefix, output directory prefix, models (y/n), sqlc (y/n). Fails if `pgxgen.yaml` already exists.
+The interactive setup asks for the engine, paths, model generation and sqlc.
+It refuses to overwrite an existing config. Add your tables and methods
+before generation.
 
-### example
+Alternatively, print an example to standard output. Redirecting to a file
+overwrites it, so use a new path.
 
-Print an example v2 config with all features.
-
-```bash
-pgxgen example                       # PostgreSQL example (default)
-pgxgen example --engine mysql        # MySQL example
-pgxgen example --engine sqlite       # SQLite example
-pgxgen example > pgxgen.yaml         # Save to file
+```sh
+pgxgen example                         # PostgreSQL
+pgxgen example --engine mysql
+pgxgen example --engine sqlite > sqlite.yaml
 ```
 
-### migrate
+## Validate and generate
 
-Migrate pgxgen.yaml from v1 to v2 format.
-
-```bash
-pgxgen migrate                                    # Print v2 config to stdout
-pgxgen migrate --in-place                          # Overwrite (creates .v1.bak backup)
-pgxgen migrate --in-place --sqlc-config sqlc.yaml  # Import sqlc.yaml settings
+```sh
+pgxgen validate
+pgxgen generate --dry-run
+pgxgen generate --debug
 ```
 
-**Flags:**
+Validation checks required settings, parses the schema, and checks configured
+tables and primary columns. It does not compile queries. A dry run shows
+planned file actions and skips sqlc, which needs query files on disk.
+Use `--debug` for timing. The same flags work on the generation subcommands.
 
-| Flag            | Default     | Description                                          |
-| --------------- | ----------- | ---------------------------------------------------- |
-| `--in-place`    | `false`     | Overwrite pgxgen.yaml (creates .v1.bak backup)       |
-| `--sqlc-config` | `sqlc.yaml` | Path to sqlc.yaml for extracting engine and settings |
+| Command | Result |
+| --- | --- |
+| `pgxgen generate` or `pgxgen generate all` | Run every configured stage, including embedded sqlc |
+| `pgxgen generate crud` | Write CRUD and custom query SQL |
+| `pgxgen generate models` | Write the Go models defined by `models` |
+| `pgxgen generate constants` | Write typed SQL names |
 
-### schema
+pgxgen reads each schema once, writes queries and models, then runs sqlc.
+It collects constants across schemas sharing an output directory.
 
-Output consolidated DDL from all migration files. Reads all `.up.sql` files, replays CREATE/ALTER/DROP statements, and outputs the final schema state as a single DDL script. This command is standalone — it does not require a `pgxgen.yaml` config.
+| File | Location |
+| --- | --- |
+| `<table>_gen.sql`, `custom_<name>_gen.sql` | Resolved query directory |
+| `models.go` or `models.output_file_name` | `models.output_dir` |
+| `sqlc.yaml` | Temporary `.pgxgen/` beside the config |
+| `db.go`, `*.sql.go`, optional `querier.go` | Resolved Go output directory |
+| `constants_gen.go` | Resolved Go output directory |
 
-```bash
-pgxgen schema sql/migrations/postgres                    # PostgreSQL (default engine)
-pgxgen schema sql/migrations/sqlite -e sqlite            # SQLite
-pgxgen schema sql/migrations/postgres > consolidated.sql # Redirect to file
-pgxgen schema sql/migrations/001_init.up.sql             # Single file
+Run `pgxgen watch` to regenerate after changes to SQL files in the
+configured schema directories. Restart watch after changing the YAML.
+
+## Inspect migrations
+
+The standalone `schema` command prints consolidated DDL for PostgreSQL
+(default) or SQLite. It accepts one SQL file or a migration directory.
+Directory input skips down migrations.
+
+```sh
+pgxgen schema sql/migrations/postgresql > schema.sql
+pgxgen schema --engine sqlite sql/migrations/sqlite
 ```
 
-**Arguments:**
+## Format SQL
 
-| Argument | Description                          |
-| -------- | ------------------------------------ |
-| `<path>` | Path to migrations directory or file |
+The standalone `fmt` command accepts a file or recursively scans a directory.
+It prompts before writing. Select `postgresql` (default), `mysql` or `sqlite`
+with `--engine` or `-e`.
 
-**Flags:**
-
-| Flag             | Default      | Description                                 |
-| ---------------- | ------------ | ------------------------------------------- |
-| `--engine`, `-e` | `postgresql` | Database engine (postgresql, sqlite) |
-
-**What is captured:**
-
-- Tables with all columns (types, NOT NULL, defaults)
-- PRIMARY KEY (inline and composite)
-- FOREIGN KEY (inline REFERENCES and table-level) with ON DELETE/UPDATE actions
-- UNIQUE and CHECK constraints
-- CREATE INDEX (regular, unique, partial with WHERE, IF NOT EXISTS)
-- CREATE EXTENSION (PostgreSQL)
-- CREATE TYPE / ENUM (PostgreSQL)
-- CREATE VIEW and materialized views
-- COMMENT ON TABLE / COLUMN / VIEW (PostgreSQL)
-- `ALTER TABLE ... RENAME TO` and `RENAME COLUMN` — applied to the final schema state (PostgreSQL and SQLite)
-- Tables are topologically sorted by FK dependencies
-
-### fmt
-
-Format SQL files. Analyzes files, shows which need formatting, and asks for confirmation before writing. This command is standalone — it does not require a `pgxgen.yaml` config.
-
-```bash
-pgxgen fmt .                                        # Format all .sql files recursively
-pgxgen fmt sql/migrations                           # Format directory recursively
-pgxgen fmt sql/migrations/001_init.up.sql           # Format single file
-pgxgen fmt . --check                                # Check only (exit 1 if unformatted, for CI)
-pgxgen fmt . --dry-run                              # Process without saving (test formatting)
-pgxgen fmt . --yes                                  # Skip confirmation prompt
-pgxgen fmt . -e mysql                               # Use MySQL dialect
+```sh
+pgxgen fmt sql/queries
+pgxgen fmt --engine mysql --check sql/queries/mysql
+pgxgen fmt --dry-run sql
+pgxgen fmt --yes sql/queries
 ```
 
-**Arguments:**
+Use `--check` (`-c`) in CI to exit with a failure if formatting would change
+a file. Use `--dry-run` to preview and `--yes` (`-y`) to skip confirmation.
 
-| Argument | Description                               |
-| -------- | ----------------------------------------- |
-| `<path>` | Path to SQL file or directory (recursive) |
+## Migrate a v1 config
 
-**Flags:**
-
-| Flag             | Default      | Description                                                      |
-| ---------------- | ------------ | ---------------------------------------------------------------- |
-| `--check`, `-c`  | `false`      | Check formatting without modifying files (exit 1 if unformatted) |
-| `--dry-run`      | `false`      | Process files without saving (test formatting)                   |
-| `--yes`, `-y`    | `false`      | Skip confirmation prompt                                         |
-| `--engine`, `-e` | `postgresql` | SQL dialect (postgresql, mysql, sqlite)                          |
-
-**Behavior:**
-
-1. Finds all `.sql` files in `<path>` (recursively for directories)
-2. Analyzes which files need formatting
-3. Shows the list of files to format
-4. Asks for confirmation (`y/N`) — skipped with `--yes` or `--check`
-5. Writes formatted files
-
-### update
-
-Self-update pgxgen to the latest version.
-
-```bash
-pgxgen update
+```sh
+pgxgen migrate --sqlc-config sqlc.yaml
+pgxgen migrate --in-place --sqlc-config sqlc.yaml
+pgxgen validate
+pgxgen generate
 ```
 
-### version
+The first command prints the converted config. The second backs up the
+original as `pgxgen.yaml.v1.bak` and writes v2. Check the regenerated project
+before retiring the old sqlc config. See [release notes](https://github.com/tkcrm/pgxgen/releases)
+for API changes between versions.
 
-Print version information.
+## Version and updates
 
-```bash
-pgxgen version
-```
-
-## Generation Pipeline
-
-When `pgxgen generate` runs, the orchestrator executes these steps in order:
-
-1. Read v2 YAML and merge method defaults. Use `pgxgen validate` for separate validation.
-2. Parse each schema once into a shared catalog.
-3. Prepare CRUD SQL, custom queries and Go models. Write them before running sqlc.
-4. If enabled, run embedded sqlc with `.pgxgen/sqlc.yaml`. Shared models use native imports.
-5. Group constants by output package across all schemas and write the files.
-
-With `--dry-run`, pgxgen reports planned changes, skips writes and skips sqlc.
-
-## Generated File Naming
-
-| Generator   | Output file                       | Location                                     |
-| ----------- | --------------------------------- | -------------------------------------------- |
-| CRUD SQL    | `{table}_gen.sql`                 | `{queries_dir}/{table}/` or `{queries_dir}/` |
-| Models      | `models.go` (configurable)        | `{models.output_dir}/`                       |
-| Constants   | `constants_gen.go`                | `{output_dir}/`                              |
-| sqlc config | `sqlc.yaml`                       | `.pgxgen/` (auto-generated, not checked in)  |
-| sqlc code   | `*.sql.go`, `db.go`, `querier.go` | `{output_dir}/`                              |
-
-Go files generated by pgxgen and sqlc carry their respective generated-code headers.
+Use `pgxgen version` to inspect the installed version. For Homebrew installs,
+run `brew upgrade pgxgen`. For standalone binaries, run `pgxgen update`.
