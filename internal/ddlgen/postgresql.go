@@ -8,30 +8,74 @@ import (
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 )
 
-type postgresGenerator struct{}
+type postgresGenerator struct {
+	multiSchema bool
+}
 
-func (g *postgresGenerator) Generate(cat *catalog.Catalog) (string, error) {
+// Keep single-public-schema dumps relocatable. With multiple namespaces the
+// default schema must be explicit too, including unqualified FK targets.
+func (g postgresGenerator) Generate(cat *catalog.Catalog) (string, error) {
 	var buf strings.Builder
-
+	g.multiSchema = len(cat.Schemas) > 1
 	for _, schema := range cat.Schemas {
 		g.writeExtensions(&buf, schema)
 		g.writeNonDefaultSchema(&buf, schema, cat.DefaultSchema)
+	}
+	for _, schema := range cat.Schemas {
 		g.writeEnums(&buf, schema)
-
-		// Sort tables by FK dependencies (topological order)
-		tables := topologicalSort(schema.Tables)
-		for _, table := range tables {
-			g.writeTable(&buf, table)
-			g.writeIndexes(&buf, table)
-			g.writeComments(&buf, table)
-		}
-
-		for _, view := range schema.Views {
-			g.writeView(&buf, view)
-		}
 	}
 
+	// Cross-schema references can form cycles. Install those constraints
+	// after all potential targets, including unique indexes, exist.
+	var deferred strings.Builder
+	for _, schema := range cat.Schemas {
+		tables := schema.Tables
+		if !g.multiSchema {
+			tables = topologicalSort(tables)
+		}
+		for _, table := range tables {
+			t := *table
+			if g.multiSchema {
+				for _, fk := range t.ForeignKeys {
+					fmt.Fprintf(&deferred, "ALTER TABLE %s ADD %s;\n", g.qualified(t.Schema, t.Name), g.fkConstraintLine(fk))
+				}
+				t.ForeignKeys = nil
+			}
+			g.writeTable(&buf, &t)
+			g.writeIndexes(&buf, &t)
+			g.writeComments(&buf, &t)
+		}
+	}
+	if deferred.Len() > 0 {
+		buf.WriteString(deferred.String())
+		buf.WriteByte('\n')
+	}
+
+	written := make(map[*catalog.View]bool)
+	var emitView func(*catalog.View)
+	emitView = func(v *catalog.View) {
+		if written[v] {
+			return
+		}
+		written[v] = true
+		for _, dep := range v.DependsOn {
+			emitView(dep)
+		}
+		g.writeView(&buf, v)
+	}
+	for _, schema := range cat.Schemas {
+		for _, view := range schema.Views {
+			emitView(view)
+		}
+	}
 	return strings.TrimRight(buf.String(), "\n") + "\n", nil
+}
+
+func (g *postgresGenerator) qualified(schema, name string) string {
+	if schema == "" || schema == "public" && !g.multiSchema {
+		return pgQuoteIdent(name)
+	}
+	return pgQuoteIdent(schema) + "." + pgQuoteIdent(name)
 }
 
 func (g *postgresGenerator) writeExtensions(buf *strings.Builder, schema *catalog.Schema) {
@@ -48,7 +92,7 @@ func (g *postgresGenerator) writeNonDefaultSchema(buf *strings.Builder, schema *
 
 func (g *postgresGenerator) writeEnums(buf *strings.Builder, schema *catalog.Schema) {
 	for _, enum := range schema.Enums {
-		fmt.Fprintf(buf, "CREATE TYPE %s AS ENUM (\n", pgQuoteIdent(enum.Name))
+		fmt.Fprintf(buf, "CREATE TYPE %s AS ENUM (\n", g.qualified(schema.Name, enum.Name))
 		for i, val := range enum.Values {
 			fmt.Fprintf(buf, "    '%s'", strings.ReplaceAll(val, "'", "''"))
 			if i < len(enum.Values)-1 {
@@ -61,7 +105,7 @@ func (g *postgresGenerator) writeEnums(buf *strings.Builder, schema *catalog.Sch
 }
 
 func (g *postgresGenerator) writeTable(buf *strings.Builder, table *catalog.Table) {
-	fmt.Fprintf(buf, "CREATE TABLE %s (\n", pgQuoteIdent(table.Name))
+	fmt.Fprintf(buf, "CREATE TABLE %s (\n", g.qualified(table.Schema, table.Name))
 
 	// Collect all lines (columns + constraints)
 	var lines []string
@@ -92,7 +136,7 @@ func (g *postgresGenerator) writeTable(buf *strings.Builder, table *catalog.Tabl
 	for _, fk := range table.ForeignKeys {
 		// Only write as table-level if multi-column or has explicit constraint name
 		if len(fk.Columns) > 1 || fk.Name != "" {
-			lines = append(lines, g.fkConstraintLine(fk))
+			lines = append(lines, "    "+g.fkConstraintLine(fk))
 		}
 	}
 
@@ -122,7 +166,8 @@ func (g *postgresGenerator) columnLine(col *catalog.Column, table *catalog.Table
 
 	// Type with array dimensions — prefer FullType (includes length/precision)
 	typeName := cmp.Or(col.FullType, col.Type)
-	if col.IsArray {
+	// FullType is deparsed SQL and already carries any array bounds.
+	if col.IsArray && !strings.HasSuffix(typeName, "]") {
 		typeName += strings.Repeat("[]", col.ArrayDims)
 	}
 	parts = append(parts, typeName)
@@ -148,7 +193,7 @@ func (g *postgresGenerator) columnLine(col *catalog.Column, table *catalog.Table
 		if len(fk.Columns) == 1 && fk.Columns[0] == col.Name && fk.Name == "" {
 			var ref strings.Builder
 			ref.WriteString("REFERENCES ")
-			ref.WriteString(pgQuoteIdent(fk.RefTable))
+			ref.WriteString(g.qualified(fk.RefSchema, fk.RefTable))
 			if len(fk.RefColumns) > 0 {
 				fmt.Fprintf(&ref, " (%s)", joinQuoted(fk.RefColumns))
 			}
@@ -162,11 +207,11 @@ func (g *postgresGenerator) columnLine(col *catalog.Column, table *catalog.Table
 
 func (g *postgresGenerator) fkConstraintLine(fk *catalog.ForeignKey) string {
 	var sb strings.Builder
-	sb.WriteString("    ")
+
 	if fk.Name != "" {
 		fmt.Fprintf(&sb, "CONSTRAINT %s ", pgQuoteIdent(fk.Name))
 	}
-	fmt.Fprintf(&sb, "FOREIGN KEY (%s) REFERENCES %s", joinQuoted(fk.Columns), pgQuoteIdent(fk.RefTable))
+	fmt.Fprintf(&sb, "FOREIGN KEY (%s) REFERENCES %s", joinQuoted(fk.Columns), g.qualified(fk.RefSchema, fk.RefTable))
 	if len(fk.RefColumns) > 0 {
 		fmt.Fprintf(&sb, " (%s)", joinQuoted(fk.RefColumns))
 	}
@@ -196,7 +241,7 @@ func (g *postgresGenerator) writeIndexes(buf *strings.Builder, table *catalog.Ta
 			buf.WriteString(pgQuoteIdent(idx.Name))
 			buf.WriteByte(' ')
 		}
-		fmt.Fprintf(buf, "ON %s (%s)", pgQuoteIdent(table.Name), strings.Join(columns, ", "))
+		fmt.Fprintf(buf, "ON %s (%s)", g.qualified(table.Schema, table.Name), strings.Join(columns, ", "))
 		if idx.Where != "" {
 			fmt.Fprintf(buf, " WHERE %s", idx.Where)
 		}
@@ -210,12 +255,12 @@ func (g *postgresGenerator) writeIndexes(buf *strings.Builder, table *catalog.Ta
 func (g *postgresGenerator) writeComments(buf *strings.Builder, table *catalog.Table) {
 	hasComments := false
 	if table.Comment != "" {
-		fmt.Fprintf(buf, "COMMENT ON TABLE %s IS '%s';\n", pgQuoteIdent(table.Name), strings.ReplaceAll(table.Comment, "'", "''"))
+		fmt.Fprintf(buf, "COMMENT ON TABLE %s IS '%s';\n", g.qualified(table.Schema, table.Name), strings.ReplaceAll(table.Comment, "'", "''"))
 		hasComments = true
 	}
 	for _, col := range table.Columns {
 		if col.Comment != "" {
-			fmt.Fprintf(buf, "COMMENT ON COLUMN %s.%s IS '%s';\n", pgQuoteIdent(table.Name), pgQuoteIdent(col.Name), strings.ReplaceAll(col.Comment, "'", "''"))
+			fmt.Fprintf(buf, "COMMENT ON COLUMN %s.%s IS '%s';\n", g.qualified(table.Schema, table.Name), pgQuoteIdent(col.Name), strings.ReplaceAll(col.Comment, "'", "''"))
 			hasComments = true
 		}
 	}
@@ -225,14 +270,14 @@ func (g *postgresGenerator) writeComments(buf *strings.Builder, table *catalog.T
 }
 
 func (g *postgresGenerator) writeView(buf *strings.Builder, view *catalog.View) {
-	fmt.Fprintf(buf, "CREATE VIEW %s", pgQuoteIdent(view.Name))
+	fmt.Fprintf(buf, "CREATE VIEW %s", g.qualified(view.Schema, view.Name))
 	if len(view.ExplicitColumns) > 0 {
 		fmt.Fprintf(buf, " (%s)", joinQuoted(view.ExplicitColumns))
 	}
 	fmt.Fprintf(buf, " AS\n%s;\n\n", view.Query)
 	if view.Comment != "" {
 		fmt.Fprintf(buf, "COMMENT ON VIEW %s IS '%s';\n\n",
-			pgQuoteIdent(view.Name), strings.ReplaceAll(view.Comment, "'", "''"))
+			g.qualified(view.Schema, view.Name), strings.ReplaceAll(view.Comment, "'", "''"))
 	}
 }
 
