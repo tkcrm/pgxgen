@@ -25,10 +25,6 @@
         "crud_dir": {
           "type": "string",
           "description": "Directory containing custom CRUD SQL templates. Files in this directory replace the built-in templates of the same name."
-        },
-        "models_dir": {
-          "type": "string",
-          "description": "Reserved setting. The model generator currently renders Go directly."
         }
       },
       "additionalProperties": false

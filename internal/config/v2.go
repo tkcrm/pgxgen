@@ -219,10 +219,9 @@ type CustomQueryConfig struct {
 	SQL       string `yaml:"sql" validate:"required"`
 }
 
-// TemplatesConfig allows user-provided templates.
+// TemplatesConfig selects user-provided CRUD SQL templates.
 type TemplatesConfig struct {
-	CrudDir   string `yaml:"crud_dir,omitempty"`
-	ModelsDir string `yaml:"models_dir,omitempty"`
+	CrudDir string `yaml:"crud_dir,omitempty"`
 }
 
 // ResolveQueriesDir resolves a raw table key for CRUD, custom queries and sqlc.
