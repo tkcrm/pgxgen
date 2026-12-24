@@ -201,7 +201,7 @@ func newMigrateCmd(l logger.Logger) *cli.Command {
 		Flags: []cli.Flag{
 			&cli.BoolFlag{
 				Name:  "in-place",
-				Usage: "Overwrite pgxgen.yaml (creates .v1.bak backup)",
+				Usage: "Replace the v1 config after creating a new .v1.bak backup",
 			},
 			&cli.StringFlag{
 				Name:  "sqlc-config",
@@ -213,28 +213,17 @@ func newMigrateCmd(l logger.Logger) *cli.Command {
 			pgxgenPath := cmd.String("config")
 			sqlcPath := cmd.String("sqlc-config")
 
-			v2yaml, err := config.MigrateV1ToV2(pgxgenPath, sqlcPath)
-			if err != nil {
-				return fmt.Errorf("migration failed: %w", err)
-			}
-
 			if cmd.Bool("in-place") {
-				// Backup v1
-				backupPath := pgxgenPath + ".v1.bak"
-				data, err := os.ReadFile(pgxgenPath)
-				if err != nil {
-					return fmt.Errorf("read original config: %w", err)
+				if err := migrateInPlace(pgxgenPath, sqlcPath, os.Rename); err != nil {
+					return fmt.Errorf("migration failed: %w", err)
 				}
-				if err := os.WriteFile(backupPath, data, 0o644); err != nil {
-					return fmt.Errorf("write backup: %w", err)
-				}
-				l.Infof("backup saved to %s", backupPath)
-
-				if err := os.WriteFile(pgxgenPath, v2yaml, 0o644); err != nil {
-					return fmt.Errorf("write v2 config: %w", err)
-				}
+				l.Infof("backup saved to %s.v1.bak", pgxgenPath)
 				l.Infof("v2 config written to %s", pgxgenPath)
 			} else {
+				v2yaml, err := config.MigrateV1ToV2(pgxgenPath, sqlcPath)
+				if err != nil {
+					return fmt.Errorf("migration failed: %w", err)
+				}
 				fmt.Print(string(v2yaml))
 			}
 

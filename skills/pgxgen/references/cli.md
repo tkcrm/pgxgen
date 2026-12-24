@@ -95,9 +95,21 @@ pgxgen validate
 pgxgen generate
 ```
 
-The first command prints the converted config. The second backs up the
-original as `pgxgen.yaml.v1.bak` and writes v2. Check the regenerated project
-before retiring the old sqlc config. See [release notes](https://github.com/tkcrm/pgxgen/releases)
+The first command prints the conversion for review. Migration accepts a
+single v1 document with at least one entry in `sqlc` or `generate.models`.
+Each entry needs a `schema_dir`. Older files can omit `version`.
+
+Use `--in-place` on the original file. If you use a symlink, pass the path
+to its target. pgxgen checks the converted settings, saves the exact v1 bytes
+as `pgxgen.yaml.v1.bak`, then replaces the original with a temporary file
+from the same directory. A repeat run reports version 2 and leaves both
+files untouched. An existing backup always blocks in-place migration.
+
+If replacement fails, the original and the completed backup remain. Compare
+them and move the backup to a safe location before retrying. To roll back a
+successful migration, save any changes to the v2 file elsewhere, then copy
+the backup over the config. Check the regenerated project before retiring
+the old sqlc config. See [release notes](https://github.com/tkcrm/pgxgen/releases)
 for API changes between versions.
 
 ## Version and updates
