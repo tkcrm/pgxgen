@@ -59,11 +59,35 @@ type Generator struct {
 	eng         engine.Engine
 	renames     naming.Renames
 	templateDir string
+	tableSchema string
+	unquoted    map[string]bool
 }
 
 // New creates a new CRUD generator for the given engine.
 func New(eng engine.Engine, renames naming.Renames, templateDir string) *Generator {
 	return &Generator{eng: eng, renames: renames, templateDir: templateDir}
+}
+
+// ForTable binds the catalog schema for qualified references. SQLite preserves
+// the spelling of unquoted renames, but sqlc folds only bare names.
+func (g Generator) ForTable(table *catalog.Table) *Generator {
+	g.unquoted = nil
+	g.tableSchema = ""
+	if table == nil {
+		return &g
+	}
+	g.tableSchema = table.Schema
+	if g.eng.Name() == "sqlite" {
+		for _, col := range table.Columns {
+			if col.SQLCName != "" && col.SQLCName != col.Name {
+				if g.unquoted == nil {
+					g.unquoted = make(map[string]bool)
+				}
+				g.unquoted[col.Name] = true
+			}
+		}
+	}
+	return &g
 }
 
 // GenerateTable generates all CRUD SQL for a single table.
@@ -125,10 +149,14 @@ func (g *Generator) buildTemplateData(
 	defaultCrud *config.CrudDefaultsConfig,
 	allColumns []string,
 ) (*TemplateData, string, error) {
+	id := identifiers{dialect: g.eng.Name(), columns: allColumns, unquoted: g.unquoted, table: config.ParseTableKey(sqlTableName)}
 	data := &TemplateData{
-		TableName:     sqlTableName,
-		PrimaryColumn: tableConfig.PrimaryColumn,
+		TableName:     id.qualified(id.tableParts()),
+		PrimaryColumn: id.quoteColumn(tableConfig.PrimaryColumn),
 	}
+
+	// A bare table key can still have schema-qualified filters.
+	id.table.Schema = cmp.Or(id.table.Schema, g.tableSchema)
 
 	// Explicit method names take precedence over generated names.
 	data.MethodName = methodCfg.Name
@@ -138,7 +166,7 @@ func (g *Generator) buildTemplateData(
 
 	// Soft delete
 	if tableConfig.SoftDelete != nil {
-		data.SoftDeleteColumn = tableConfig.SoftDelete.Column
+		data.SoftDeleteColumn = id.quoteColumn(tableConfig.SoftDelete.Column)
 	}
 
 	// Select the fragments this statement emits before assigning any numbers.
@@ -147,7 +175,16 @@ func (g *Generator) buildTemplateData(
 	case "create", "batch_create":
 		where, extra = nil, nil
 	case "get", "update", "delete":
-		where = withPrimaryColumn(where, tableConfig.PrimaryColumn)
+		where = id.withPrimaryColumn(where, tableConfig.PrimaryColumn)
+	}
+
+	skip, values := methodCfg.SkipColumns, methodCfg.ColumnValues
+	if id.dialect == "mysql" && (methodName == "create" || methodName == "update" || methodName == "batch_create") {
+		var err error
+		skip, values, err = id.mysqlWriteOptions(skip, values)
+		if err != nil {
+			return nil, "", err
+		}
 	}
 
 	templateFile := methodName
@@ -157,9 +194,9 @@ func (g *Generator) buildTemplateData(
 		data.OperationType = "exec"
 		if methodCfg.Returning != "" && g.eng.SupportsReturning() {
 			data.OperationType = "one"
-			data.Returning = methodCfg.Returning
+			data.Returning = id.projection(methodCfg.Returning)
 		}
-		columns = filterColumns(allColumns, methodCfg.SkipColumns)
+		columns = filterColumns(allColumns, skip)
 
 	case "delete":
 		if tableConfig.SoftDelete != nil {
@@ -169,29 +206,29 @@ func (g *Generator) buildTemplateData(
 	case "get", "find", "total", "exists":
 		data.SoftDeleteWhere = tableConfig.SoftDelete != nil
 		if methodName == "find" && methodCfg.Order != nil {
-			data.OrderClause = fmt.Sprintf("ORDER BY %s %s", methodCfg.Order.By, methodCfg.Order.GetDirection())
+			data.OrderClause = fmt.Sprintf("ORDER BY %s %s", id.reference(methodCfg.Order.By), methodCfg.Order.GetDirection())
 		}
 
 	case "batch_create":
 		if g.eng.Name() == "sqlite" {
 			return nil, "", errors.New("batch_create is not supported for SQLite (sqlc :copyfrom requires pgx or go-sql-driver/mysql)")
 		}
-		columns = filterColumns(allColumns, methodCfg.SkipColumns)
+		columns = filterColumns(allColumns, skip)
 		// CopyFrom cannot execute expressions. Leave these columns to database defaults.
-		columns = filterColumns(columns, slices.Collect(maps.Keys(methodCfg.ColumnValues)))
+		columns = filterColumns(columns, slices.Collect(maps.Keys(values)))
 
 	default:
 		return nil, "", fmt.Errorf("unknown method: %s", methodName)
 	}
 
-	params, err := g.placeholders(columns, methodCfg.ColumnValues, where, extra, data)
+	params, err := g.placeholders(columns, values, where, extra, data, id)
 	if err != nil {
 		return nil, "", err
 	}
 	if columns != nil {
-		data.Columns = buildColumns(columns, methodCfg.ColumnValues, params.next)
+		data.Columns = id.buildColumns(columns, values, params.next)
 	}
-	data.WhereClause = buildWhereClause(where, extra, params.next)
+	data.WhereClause = id.buildWhereClause(where, extra, params.next)
 	if methodName == "find" && methodCfg.Limit {
 		data.LimitClause = fmt.Sprintf("LIMIT %s OFFSET %s", params.next(), params.next())
 	}
@@ -267,7 +304,7 @@ func (p *statementParams) next() string {
 func (g *Generator) placeholders(
 	columns []string, values map[string]string,
 	where map[string]config.WhereParamConfig, extra []string,
-	data *TemplateData,
+	data *TemplateData, id identifiers,
 ) (*statementParams, error) {
 	reserved := make(map[int]bool)
 	if g.eng.Name() == "postgresql" {
@@ -277,7 +314,7 @@ func (g *Generator) placeholders(
 			}
 		}
 		for _, col := range slices.Sorted(maps.Keys(where)) {
-			if err := reserveParameters(reserved, col); err != nil {
+			if err := reserveParameters(reserved, id.reference(col)); err != nil {
 				return nil, fmt.Errorf("scan where key %q: %w", col, err)
 			}
 			if err := reserveParameters(reserved, where[col].Operator); err != nil {
@@ -326,10 +363,10 @@ func reserveParameters(reserved map[int]bool, fragment string) error {
 	return nil
 }
 
-func buildColumns(columns []string, columnValues map[string]string, nextPlaceholder func() string) []ColumnData {
+func (id identifiers) buildColumns(columns []string, columnValues map[string]string, nextPlaceholder func() string) []ColumnData {
 	result := make([]ColumnData, 0, len(columns))
 	for _, col := range columns {
-		cd := ColumnData{Name: col}
+		cd := ColumnData{Name: id.quoteColumn(col)}
 		if val, ok := columnValues[col]; ok {
 			cd.Placeholder = val
 		} else {
@@ -343,7 +380,7 @@ func buildColumns(columns []string, columnValues map[string]string, nextPlacehol
 // Older configs can supply a comparison (e.g. "IS NULL") as the whole value.
 var comparisonPrefix = regexp.MustCompile(`(?i)^(?:[=<>!~]|(?:is|in|like|ilike|between|similar|not)\b)`)
 
-func buildWhereClause(
+func (id identifiers) buildWhereClause(
 	where map[string]config.WhereParamConfig,
 	whereAdditional []string,
 	nextPlaceholder func() string,
@@ -359,6 +396,7 @@ func buildWhereClause(
 
 	for _, col := range keys {
 		wp := where[col]
+		col = id.reference(col)
 		operator := cmp.Or(wp.Operator, "=")
 		if wp.Value != "" {
 			if wp.Operator == "" && comparisonPrefix.MatchString(strings.TrimSpace(wp.Value)) {
@@ -427,12 +465,19 @@ func filterColumns(columns, skip []string) []string {
 }
 
 // withPrimaryColumn preserves the configured WHERE clauses for subsequent generations.
-func withPrimaryColumn(where map[string]config.WhereParamConfig, primary string) map[string]config.WhereParamConfig {
+func (id identifiers) withPrimaryColumn(where map[string]config.WhereParamConfig, primary string) map[string]config.WhereParamConfig {
 	if primary == "" {
 		return where
 	}
 	result := make(map[string]config.WhereParamConfig, len(where)+1)
 	maps.Copy(result, where)
+	if id.dialect == "mysql" {
+		for col, param := range where {
+			if strings.EqualFold(col, primary) && param.Value == "" && (param.Operator == "" || param.Operator == "=") {
+				delete(result, col)
+			}
+		}
+	}
 	result[primary] = config.WhereParamConfig{}
 	return result
 }
@@ -448,7 +493,7 @@ func GetTableColumns(cat *catalog.Catalog, tableName string) []string {
 	}
 	columns := make([]string, len(table.Columns))
 	for i, col := range table.Columns {
-		columns[i] = col.Name
+		columns[i] = cmp.Or(col.OriginalName, col.Name)
 	}
 	return columns
 }
