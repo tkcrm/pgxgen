@@ -73,7 +73,8 @@ pgxgen schema --engine sqlite sql/migrations/sqlite
 ## Format SQL
 
 The standalone `fmt` command accepts a file or recursively scans a directory.
-It prompts before writing. Select `postgresql` (default), `mysql` or `sqlite`
+It follows a directory symlink passed as the target and skips nested directory
+symlinks. It prompts before writing. Select `postgresql` (default), `mysql` or `sqlite`
 with `--engine` or `-e`.
 
 ```sh
@@ -83,8 +84,18 @@ pgxgen fmt --dry-run sql
 pgxgen fmt --yes sql/queries
 ```
 
-Use `--check` (`-c`) in CI to exit with a failure if formatting would change
-a file. Use `--dry-run` to preview and `--yes` (`-y`) to skip confirmation.
+Use `--check` (`-c`) in CI. It exits with status 1 if a file needs formatting
+and 0 if every file passes. `--dry-run` previews changes and accepts formatting
+differences. Combine `--check --dry-run` to preview changes and fail on
+differences. Both flags prevent writes, even with `--yes` (`-y`), which skips
+the confirmation prompt in write mode.
+
+Every mode exits with status 1 if a file cannot be read or formatted safely.
+For example, an unterminated string or an unsupported statement such as
+`VACUUM;` causes an error. The formatter checks only the syntax it needs for
+formatting. It does not validate SQL against a database. The command reports
+the affected paths before prompting or writing any files. Write errors also
+return status 1 and can leave earlier files updated.
 
 ## Migrate a v1 config
 

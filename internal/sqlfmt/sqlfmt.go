@@ -70,14 +70,28 @@ func Format(sql string, options *formatters.Options) (string, error) {
 }
 
 // FormatFile formats a SQL file containing multiple statements separated by semicolons.
-// It preserves comments between statements and returns the formatted file content.
+// It keeps unsupported statements intact and preserves the original bytes if
+// statement boundaries are uncertain.
 func FormatFile(src []byte, options *formatters.Options) ([]byte, error) {
+	return formatFile(src, options, false)
+}
+
+// FormatFileStrict returns the original bytes and an error if any part of a
+// file cannot be formatted safely.
+func FormatFileStrict(src []byte, options *formatters.Options) ([]byte, error) {
+	return formatFile(src, options, true)
+}
+
+func formatFile(src []byte, options *formatters.Options, strict bool) ([]byte, error) {
 	if options == nil {
 		options = formatters.DefaultOptions()
 	}
 
 	content := string(src)
 	tokens, ends, err := lexer.TokenizeFile(content, options.Dialect)
+	if err != nil && strict {
+		return src, fmt.Errorf("cannot tokenize SQL: %w", err)
+	}
 	if err != nil || len(tokens) == 1 {
 		return src, nil //nolint:nilerr // Preserve the original bytes when statement boundaries are ambiguous.
 	}
@@ -85,7 +99,7 @@ func FormatFile(src []byte, options *formatters.Options) ([]byte, error) {
 	var buf bytes.Buffer
 	// Each semicolon token has a byte offset. Use EOF for the final span.
 	ends = append(ends, len(content))
-	start, firstToken := 0, 0
+	start, firstToken, statement := 0, 0, 0
 	for i, token := range tokens {
 		if token.Type != lexer.SEMICOLON && token.Type != lexer.EOF {
 			continue
@@ -102,9 +116,11 @@ func FormatFile(src []byte, options *formatters.Options) ([]byte, error) {
 			buf.WriteString("\n\n")
 		}
 		if !isCommentOnly(span) {
-			// Preserve unsupported syntax such as a PL/pgSQL block.
+			statement++
 			if formatted, err := Format(stmt, options); err == nil {
 				stmt = formatted
+			} else if strict {
+				return src, fmt.Errorf("unsupported SQL statement %d: %w", statement, err)
 			}
 		}
 		buf.WriteString(stmt)
@@ -117,6 +133,9 @@ func FormatFile(src []byte, options *formatters.Options) ([]byte, error) {
 	// Recheck the assembled file: a semicolon can disappear into a line
 	// comment even when the individual statements formatted successfully.
 	if !sameTokens(tokens, buf.String(), options.Dialect) {
+		if strict {
+			return src, errors.New("cannot safely preserve SQL tokens or statement boundaries")
+		}
 		return src, nil
 	}
 	return buf.Bytes(), nil

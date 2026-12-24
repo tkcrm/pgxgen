@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/formatters"
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/lexer"
 )
@@ -390,5 +392,20 @@ func TestIsCommentOnly(t *testing.T) {
 				t.Errorf("isCommentOnly(%q) = %v, want %v", tt.s, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestFormatFileStrict(t *testing.T) {
+	for _, src := range []string{"select 1; VACUUM;", "select 'incomplete", "select \xff;", "select 1;;select 2;"} {
+		got, err := FormatFileStrict([]byte(src), nil)
+		require.Error(t, err, "%q", src)
+		require.Equal(t, src, string(got))
+	}
+	for _, src := range []string{"", "   ", "-- comment only\n", "select 1;select 2;"} {
+		got, err := FormatFileStrict([]byte(src), nil)
+		require.NoError(t, err)
+		want, err := FormatFile([]byte(src), nil)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
 	}
 }

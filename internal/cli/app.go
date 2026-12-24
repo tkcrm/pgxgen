@@ -52,7 +52,7 @@ func NewApp(version string) *cli.Command {
 			newInitCmd(l),
 			newWatchCmd(l),
 			newExampleCmd(l),
-			newFmtCmd(l),
+			newFmtCmd(l, os.ReadFile),
 			newVersionCmd(version),
 			newUpdateCmd(l, version),
 		},
@@ -485,7 +485,7 @@ func newUpdateCmd(l logger.Logger, version string) *cli.Command {
 	}
 }
 
-func newFmtCmd(l logger.Logger) *cli.Command {
+func newFmtCmd(l logger.Logger, readFile func(string) ([]byte, error)) *cli.Command {
 	return &cli.Command{
 		Name:      "fmt",
 		Usage:     "Format SQL files",
@@ -514,7 +514,7 @@ func newFmtCmd(l logger.Logger) *cli.Command {
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.NArg() < 1 {
-				return errors.New("path argument is required\nusage: pgxgen fmt <path> [--check] [--yes] [--engine <engine>]")
+				return errors.New("path argument is required\nusage: pgxgen fmt [--check] [--dry-run] [--yes] [--engine <engine>] <path>")
 			}
 			target := cmd.Args().First()
 			check := cmd.Bool("check")
@@ -551,20 +551,18 @@ func newFmtCmd(l logger.Logger) *cli.Command {
 			}
 
 			var toFormat []fileResult
-			var errCount int
+			var failures []error
 
 			for _, file := range sqlFiles {
-				src, err := os.ReadFile(file)
+				src, err := readFile(file)
 				if err != nil {
-					l.Infof("error reading %s: %v", file, err)
-					errCount++
+					failures = append(failures, fmt.Errorf("read %s: %w", file, err))
 					continue
 				}
 
-				formatted, err := sqlfmt.FormatFile(src, options)
+				formatted, err := sqlfmt.FormatFileStrict(src, options)
 				if err != nil {
-					l.Infof("error formatting %s: %v", file, err)
-					errCount++
+					failures = append(failures, fmt.Errorf("format %s: %w", file, err))
 					continue
 				}
 
@@ -573,47 +571,47 @@ func newFmtCmd(l logger.Logger) *cli.Command {
 				}
 			}
 
-			// Dry-run mode: just process and report
-			if dryRun {
-				l.Infof("processed %d file(s), %d need formatting, %d error(s)", len(sqlFiles), len(toFormat), errCount)
+			switch {
+			case dryRun:
+				l.Infof("processed %d file(s), %d need formatting, %d error(s)", len(sqlFiles), len(toFormat), len(failures))
 				for _, f := range toFormat {
 					l.Infof("  would format %s", f.path)
 				}
-				if errCount > 0 {
-					return fmt.Errorf("%d file(s) had errors", errCount)
+			case len(toFormat) > 0:
+				if check {
+					l.Info("unformatted files:")
+				} else {
+					l.Infof("files to format (%d):", len(toFormat))
 				}
-				return nil
+				for _, f := range toFormat {
+					l.Infof("  %s", f.path)
+				}
 			}
 
-			// Check mode: just report and exit
+			if check && len(toFormat) > 0 {
+				failures = append(failures, fmt.Errorf("%d file(s) not formatted", len(toFormat)))
+			}
+			if len(failures) > 0 || dryRun {
+				return errors.Join(failures...)
+			}
 			if check {
-				if len(toFormat) > 0 {
-					l.Info("unformatted files:")
-					for _, f := range toFormat {
-						l.Infof("  %s", f.path)
-					}
-					return fmt.Errorf("%d file(s) not formatted", len(toFormat))
-				}
 				l.Info("all files are formatted")
 				return nil
 			}
-
 			if len(toFormat) == 0 {
 				l.Infof("all %d file(s) are already formatted", len(sqlFiles))
 				return nil
 			}
 
-			// Show files to format
-			l.Infof("files to format (%d):", len(toFormat))
-			for _, f := range toFormat {
-				l.Infof("  %s", f.path)
-			}
-
 			// Ask for confirmation unless --yes
 			if !yes {
-				fmt.Print("\nproceed? [y/N] ")
-				scanner := bufio.NewScanner(os.Stdin)
-				scanner.Scan()
+				if _, err := fmt.Fprint(cmd.Root().Writer, "\nproceed? [y/N] "); err != nil {
+					return err
+				}
+				scanner := bufio.NewScanner(cmd.Root().Reader)
+				if !scanner.Scan() && scanner.Err() != nil {
+					return scanner.Err()
+				}
 				answer := strings.TrimSpace(strings.ToLower(scanner.Text()))
 				if answer != "y" && answer != "yes" {
 					l.Info("aborted")
@@ -624,18 +622,13 @@ func newFmtCmd(l logger.Logger) *cli.Command {
 			// Write formatted files
 			for _, f := range toFormat {
 				if err := os.WriteFile(f.path, f.formatted, 0o644); err != nil {
-					l.Infof("error writing %s: %v", f.path, err)
-					errCount++
+					failures = append(failures, fmt.Errorf("write %s: %w", f.path, err))
 					continue
 				}
 				l.Infof("formatted %s", f.path)
 			}
 
-			if errCount > 0 {
-				return fmt.Errorf("%d file(s) had errors", errCount)
-			}
-
-			return nil
+			return errors.Join(failures...)
 		},
 	}
 }
@@ -656,15 +649,26 @@ func resolveSQLFiles(target string) ([]string, error) {
 		return nil, fmt.Errorf("%s is not a .sql file", target)
 	}
 
-	// Directory: walk recursively
+	// WalkDir skips symlinks, including the root explicitly passed by the user.
+	root, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return nil, fmt.Errorf("resolve directory %s: %w", target, err)
+	}
 	var files []string
-	err = filepath.WalkDir(target, func(path string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() && strings.HasSuffix(strings.ToLower(d.Name()), ".sql") {
-			files = append(files, path)
+		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".sql") {
+			return nil
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			// Keep broken links in the list so the read error is reported.
+			if dest, err := os.Stat(path); err == nil && dest.IsDir() {
+				return nil
+			}
+		}
+		files = append(files, path)
 		return nil
 	})
 	if err != nil {
