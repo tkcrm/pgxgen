@@ -2,9 +2,11 @@ package utils_test
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tkcrm/pgxgen/utils"
 )
 
@@ -103,6 +105,51 @@ func Test_TestImports(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := utils.GetGoImportsFromFile(tc.input)
 			assert.Equal(t, tc.expected, res)
+		})
+	}
+}
+
+func TestPackageClauses(t *testing.T) {
+	for _, tc := range []struct{ name, src, pkg string }{
+		{"no newline", "package domain", "domain"},
+		{"comments", "/*\npackage wrong\n*/\npackage /*name*/ domain // public API\n", "domain"},
+		{"identifier", "package пример\n", "пример"},
+		{"package only", "package domain\nfunc unfinished(", "domain"},
+		{"missing", "var X = 1\n", ""},
+		{"blank", "package _\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "source.go"), []byte(tc.src), 0o600))
+			pkg, err := utils.GetGoPackageNameForFile(dir, "source.go")
+			if tc.pkg == "" {
+				require.ErrorContains(t, err, "source.go")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.pkg, pkg)
+		})
+	}
+}
+
+func TestPackageDiscovery(t *testing.T) {
+	for _, tc := range []struct{ name, file, src, want string }{
+		{"external tests", "domain_test.go", "package domain_test\n", "domain"},
+		{"internal tests", "domain_test.go", "package domain\n", "domain"},
+		{"ordinary file", "domain.go", "package domain_test\n", "domain_test"},
+		{"empty", "readme.md", "hello", ""},
+		{"inactive", "ignored.go", "//go:build ignore\n\npackage main\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.src), 0o600))
+			got, err := utils.GetGoPackageNameForDir(dir)
+			if tc.want == "" {
+				require.ErrorContains(t, err, dir)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
 		})
 	}
 }

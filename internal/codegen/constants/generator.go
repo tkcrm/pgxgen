@@ -3,8 +3,10 @@ package constants
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,8 +14,8 @@ import (
 	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
+	"github.com/tkcrm/pgxgen/internal/gopackage"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
-	"github.com/tkcrm/pgxgen/utils"
 )
 
 type table struct {
@@ -110,11 +112,15 @@ func (g *Generator) FilesForPackages(packages map[string]string) ([]File, error)
 		group := g.packages[dir]
 		pkg := packages[dir]
 		if pkg == "" {
-			existing, err := utils.GetGoPackageNameForDir(dir)
-			if err == nil {
-				pkg = existing
+			entries, err := os.ReadDir(dir)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("read constants directory: %w", err)
 			}
-			pkg = cmp.Or(pkg, filepath.Base(filepath.Dir(group.path)))
+			existing, err := gopackage.Find(dir, entries, filepath.Base(group.path))
+			if err != nil {
+				return nil, fmt.Errorf("detect package for %s: %w", group.path, err)
+			}
+			pkg = cmp.Or(existing, filepath.Base(filepath.Dir(group.path)))
 		}
 		schemas := strings.Join(group.schemas, ", ")
 		data, err := render(pkg, group.tables)

@@ -78,6 +78,20 @@ and `user_status_active`. Provide a handwritten nullable enum wrapper through
 Set `defaults.constants.include_column_names: true` and configure a Go output
 directory. Each package gets one `constants_gen.go` without imports.
 
+When generating constants alongside models or sqlc output, pgxgen uses the
+package name planned for that directory. Otherwise it reads the package
+clauses of Go files selected by the current build constraints, excluding
+`constants_gen.go`. External tests in `package domain_test` refer to `domain`.
+If no matching files remain, pgxgen uses the directory name, which must be a
+valid Go package name. Go ignores the package name `documentation`, so it
+cannot be used for constants. Malformed package clauses or conflicting
+package names stop generation.
+
+Package discovery uses the default `go/build` context and explicit `-tags`
+in the process environment, for example `GOFLAGS=-tags=custom,api`.
+pgxgen does not run `go env` or read settings saved with `go env -w`.
+Pass the same tags to pgxgen and the Go build.
+
 ```go
 table := TableUsers.String()        // "users"
 column := ColumnUsersID.String()    // "id"
