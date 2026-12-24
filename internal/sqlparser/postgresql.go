@@ -174,6 +174,15 @@ func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) erro
 	if col == nil {
 		return nil
 	}
+	if len(def.TypeName.GetNames()) == 1 {
+		if typ, _ := postgresSerialType(col.Type); typ != "" {
+			if col.IsArray {
+				return fmt.Errorf("column %q.%q: array of %s is not supported", table.Name, col.Name, col.Type)
+			}
+			col.TypeRef = catalog.TypeRef{Schema: "pg_catalog", Name: typ}
+			col.NotNull = true
+		}
+	}
 	table.Columns = append(table.Columns, col)
 	for _, node := range def.Constraints {
 		c := node.GetConstraint()
@@ -248,10 +257,7 @@ func (p *postgresParser) convertColumnDef(n *pg.ColumnDef) *catalog.Column {
 	}
 
 	if n.TypeName != nil {
-		col.Type = p.sourceTypeName(n.TypeName)
-		col.FullType = deparseTypeName(n.TypeName)
-		col.IsArray = len(n.TypeName.ArrayBounds) > 0
-		col.ArrayDims = len(n.TypeName.ArrayBounds)
+		p.setColumnType(col, n.TypeName)
 	}
 
 	// Check constraints for NOT NULL / PRIMARY KEY / DEFAULT
@@ -314,6 +320,11 @@ func (p *postgresParser) handleCreateEnum(cat *catalog.Catalog, n *pg.CreateEnum
 		}
 	}
 
+	// A same-named built-in takes precedence over an unqualified public
+	// enum even in a single-schema project, where no DDL rewriting runs.
+	if schemaName == cat.DefaultSchema {
+		p.builtinType(enumName)
+	}
 	schema.Enums = append(schema.Enums, enum)
 }
 
@@ -509,19 +520,21 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 				if col.Name != c.Name || typ == nil {
 					continue
 				}
-				fullType := deparseTypeName(typ)
 				// Sequence bounds may only fit the new type after
 				// earlier SET and RESTART commands have run.
-				if id := col.Identity; id != nil {
-					if id.InitialType == "" {
-						id.InitialType = col.FullType
-					}
-					id.Changes = append(id.Changes, "TYPE "+fullType)
+				if id := col.Identity; id != nil && id.InitialType == "" {
+					id.InitialType = col.FullType
 				}
-				col.Type = p.sourceTypeName(typ)
-				col.FullType = fullType
-				col.IsArray = len(typ.ArrayBounds) > 0
-				col.ArrayDims = len(typ.ArrayBounds)
+				p.setColumnType(col, typ)
+				// A consolidated CREATE must not turn this enum into a serial column.
+				if len(typ.Names) == 1 && col.TypeRef.Schema == postgresDefaultSchema {
+					if base, _ := postgresSerialType(col.Type); base != "" {
+						col.FullType = postgresDefaultSchema + "." + col.FullType
+					}
+				}
+				if id := col.Identity; id != nil {
+					id.Changes = append(id.Changes, "TYPE "+col.FullType)
+				}
 				break
 			}
 		case pg.AlterTableType_AT_ColumnDefault:

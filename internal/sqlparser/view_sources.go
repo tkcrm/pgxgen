@@ -47,7 +47,7 @@ func (s *viewSources) sourceKey(name string) string {
 // Copy type information without inheriting constraints, defaults or ownership.
 func viewColumn(c *catalog.Column) *catalog.Column {
 	return &catalog.Column{
-		Name: c.Name, SQLCName: c.SQLCName, Type: c.Type, FullType: c.FullType, Length: c.Length,
+		Name: c.Name, SQLCName: c.SQLCName, Type: c.Type, FullType: c.FullType, TypeRef: c.TypeRef, Length: c.Length,
 		IsArray: c.IsArray, ArrayDims: c.ArrayDims, IsUnsigned: c.IsUnsigned, NotNull: c.NotNull,
 	}
 }

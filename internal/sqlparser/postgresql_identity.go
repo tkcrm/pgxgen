@@ -34,13 +34,9 @@ func addPostgresIdentity(col *catalog.Column, constraint *pg.Constraint) error {
 	}
 	// Serial is shorthand for an integer column with a sequence default.
 	// Once an identity takes over, emitting serial would install two generators.
-	switch col.Type {
-	case "serial2", "smallserial":
-		col.Type, col.FullType = "int2", "smallint"
-	case "serial4", "serial":
-		col.Type, col.FullType = "int4", "int"
-	case "serial8", "bigserial":
-		col.Type, col.FullType = "int8", "bigint"
+	if typ, full := postgresSerialType(col.Type); typ != "" {
+		col.Type, col.FullType = typ, full
+		col.TypeRef = catalog.TypeRef{Schema: "pg_catalog", Name: typ}
 	}
 	col.Identity = id
 	col.NotNull = true

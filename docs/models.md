@@ -71,6 +71,53 @@ names. The key for a singular model is the singularized table key, for example
 and `user_status_active`. Provide a handwritten nullable enum wrapper through
 `models.custom_types` to suppress generation of the matching `Null...` type.
 
+### Handwritten PostgreSQL enums
+
+`models.skip_enums` omits the enum declaration, its values and methods,
+and its nullable wrapper. A bare SQL name such as `status` skips that name
+in every schema. Use `shop.status` to skip only the enum in `shop`.
+Names are case-sensitive. If `public."shop.status"` and `shop.status`
+both exist, pgxgen rejects the ambiguous entry `shop.status`. Use
+`public.shop.status` to skip the literal name in `public`, or `status`
+to skip the name `status` across schemas.
+
+The fields keep the Go names chosen by the usual rename rules. For example,
+with `skip_enums: [status]` and `sqlc.overrides.rename: {status: AccountState}`,
+a required `status` field uses `AccountState`, a nullable field uses
+`NullAccountState`, and a `status[]` field uses `[]AccountState`. Provide
+the referenced types in another file in the models package. For example,
+
+```go
+package models
+
+import "database/sql"
+
+type AccountState string
+type NullAccountState = sql.Null[AccountState]
+```
+
+Explicit type and column overrides still take precedence. For skipped types
+referenced by model fields, pgxgen checks that each Go name is exported
+and does not conflict with a generated declaration or import alias.
+Choose a distinct Go name or override the field type.
+pgxgen does not check handwritten declarations.
+If a referenced type is missing, `go build` reports the undefined Go name.
+To replace just the nullable wrapper, keep the enum and list only the
+wrapper in `models.custom_types`.
+
+### PostgreSQL serial columns
+
+In v0.6.0, `CREATE TABLE` and `ADD COLUMN` treat `smallserial`, `serial`,
+`bigserial` and their aliases `serial2`, `serial4`, `serial8` as non-null
+integers, even when an enum has the same name. After regeneration, a
+`serial` field outside a primary key may change from a nullable type to
+`int32`. An explicit `DROP NOT NULL` makes the model field nullable again.
+PostgreSQL does not support arrays of serial columns.
+
+Use `public.serial` or `public.serial[]` for an enum with that name.
+A quoted mixed-case type such as `"Serial"` retains its spelling.
+Casts such as `'v'::serial` use ordinary type lookup.
+
 ## Typed constants
 
 Set `defaults.constants.include_column_names: true` and configure a Go output

@@ -3,6 +3,7 @@ package typemap
 import (
 	"cmp"
 	"fmt"
+	"slices"
 
 	"github.com/tkcrm/pgxgen/internal/codegen/naming"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
@@ -14,6 +15,8 @@ type Options struct {
 	EmitPointersForNull bool
 	EnumNames           map[*catalog.Enum]string
 	DefaultSchema       string // default database schema (e.g. "public" for PostgreSQL)
+	// When provided, collect the actual Go types selected for each enum.
+	UsedEnumTypes map[*catalog.Enum][]string
 }
 
 // TypeMapper maps SQL column types to Go types.
@@ -42,7 +45,10 @@ func (o Options) enumType(enum *catalog.Enum, notNull bool) string {
 		name = naming.Identifier(naming.Qualified(enum.Name, enum.Schema, schema))
 	}
 	if !notNull {
-		return "Null" + name
+		name = "Null" + name
+	}
+	if used := o.UsedEnumTypes; used != nil && !slices.Contains(used[enum], name) {
+		used[enum] = append(used[enum], name)
 	}
 	return name
 }

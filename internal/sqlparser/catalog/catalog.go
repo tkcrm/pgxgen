@@ -42,13 +42,19 @@ type View struct {
 	SQLCColumns     []string // original names retained by sqlc across SQLite column renames
 }
 
+// TypeRef keeps SQL identifier components separate even when names contain dots.
+type TypeRef struct {
+	Schema, Name string
+}
+
 // Column represents a column in a database table.
 type Column struct {
 	Name         string
-	OriginalName string // original spelling when the dialect normalizes the column name
-	SQLCName     string // sqlc identifier when its normalization differs from Name
-	Type         string // raw SQL type name, e.g. "UUID", "VARCHAR(255)", "TIMESTAMP"
-	FullType     string // full SQL type with modifiers, e.g. "character varying(255)", "uuid"
+	OriginalName string  // original spelling when the dialect normalizes the column name
+	SQLCName     string  // sqlc identifier when its normalization differs from Name
+	Type         string  // raw SQL type name, e.g. "UUID", "VARCHAR(255)", "TIMESTAMP"
+	FullType     string  // full SQL type with modifiers, e.g. "character varying(255)", "uuid"
+	TypeRef      TypeRef // resolved PostgreSQL type name before flattening for overrides
 	NotNull      bool
 	IsArray      bool
 	ArrayDims    int

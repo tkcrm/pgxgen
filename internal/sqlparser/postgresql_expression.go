@@ -31,13 +31,9 @@ func (p *postgresParser) resolvePostgresExpression(
 			break
 		}
 		arg := p.resolvePostgresExpression(cat, n.TypeCast.Arg, fromTables)
-		return &catalog.Column{
-			Type:      p.sourceTypeName(n.TypeCast.TypeName),
-			FullType:  deparseTypeName(n.TypeCast.TypeName),
-			NotNull:   arg.NotNull,
-			IsArray:   len(n.TypeCast.TypeName.ArrayBounds) > 0,
-			ArrayDims: len(n.TypeCast.TypeName.ArrayBounds),
-		}
+		col := &catalog.Column{NotNull: arg.NotNull}
+		p.setColumnType(col, n.TypeCast.TypeName)
+		return col
 	case *pg.Node_FuncCall:
 		if col := p.resolvePostgresBuiltinFunction(cat, n.FuncCall, fromTables); col != nil {
 			return col
@@ -425,6 +421,7 @@ func clonePostgresExpression(col *catalog.Column) *catalog.Column {
 	return &catalog.Column{
 		Type:      col.Type,
 		FullType:  col.FullType,
+		TypeRef:   col.TypeRef,
 		NotNull:   col.NotNull,
 		IsArray:   col.IsArray,
 		ArrayDims: col.ArrayDims,

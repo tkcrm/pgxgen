@@ -54,15 +54,18 @@ func (p *postgresParser) qualifyPostgresEnums(stmt *pg.Node, enums []*catalog.En
 		if !slices.ContainsFunc(enums, func(e *catalog.Enum) bool { return e.Name == name }) {
 			return nil
 		}
+		// CREATE TABLE and ADD COLUMN treat unqualified serial as a
+		// shorthand. Casts and ALTER COLUMN TYPE use normal type lookup.
+		if typ, _ := postgresSerialType(name); typ != "" {
+			if parent, ok := path.Index(-2).Value.Interface().(protoreflect.Message); ok {
+				if col, ok := parent.Interface().(*pg.ColumnDef); ok && col.Colname != "" {
+					return nil
+				}
+			}
+		}
 		// pg_catalog is implicitly searched before public. Oliphant keeps
 		// unqualified text as one name even if public.text also exists.
-		if p.builtins == nil {
-			p.builtins = make(map[string]bool)
-		}
-		if _, seen := p.builtins[name]; !seen {
-			p.builtins[name] = pgtypes.IsBuiltin(name)
-		}
-		if p.builtins[name] {
+		if p.builtinType(name) {
 			return nil
 		}
 		if p.implicitEnums == nil {
@@ -73,4 +76,41 @@ func (p *postgresParser) qualifyPostgresEnums(stmt *pg.Node, enums []*catalog.En
 		t.Names = []*pg.Node{schema, t.Names[0]}
 		return nil
 	})
+}
+
+func (p *postgresParser) builtinType(name string) bool {
+	if p.builtins == nil {
+		p.builtins = make(map[string]bool)
+	}
+	if _, seen := p.builtins[name]; !seen {
+		p.builtins[name] = pgtypes.IsBuiltin(name)
+	}
+	return p.builtins[name]
+}
+
+func (p *postgresParser) setColumnType(col *catalog.Column, typ *pg.TypeName) {
+	schema, name := pgParseTypeName(typ.Names)
+	// Only bind a bare name to a public enum already present when the
+	// column was defined. A later CREATE TYPE cannot change its meaning.
+	if builtin, known := p.builtins[name]; schema == "" && known && !builtin {
+		schema = postgresDefaultSchema
+	}
+	col.TypeRef = catalog.TypeRef{Schema: schema, Name: name}
+	col.Type = p.sourceTypeName(typ)
+	col.FullType = deparseTypeName(typ)
+	col.ArrayDims = len(typ.ArrayBounds)
+	col.IsArray = col.ArrayDims > 0
+}
+
+// PostgreSQL recognizes these exact spellings only in column definitions.
+func postgresSerialType(name string) (typ, full string) {
+	switch name {
+	case "serial2", "smallserial":
+		return "int2", "smallint"
+	case "serial4", "serial":
+		return "int4", "int"
+	case "serial8", "bigserial":
+		return "int8", "bigint"
+	}
+	return "", ""
 }
