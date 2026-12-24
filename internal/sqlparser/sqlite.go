@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/antlr4-go/antlr/v4"
@@ -27,12 +26,12 @@ func (p *sqliteParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 	}
 
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, _, err := ReadMigration(file, "sqlite")
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", file, err)
+			return nil, err
 		}
 
-		stmts, err := sqliteParse(string(data))
+		stmts, err := sqliteParse(data)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", file, err)
 		}
@@ -129,8 +128,8 @@ type sqliteErrorListener struct {
 	err string
 }
 
-func (el *sqliteErrorListener) SyntaxError(_ antlr.Recognizer, _ any, _, _ int, msg string, _ antlr.RecognitionException) {
-	el.err = msg
+func (el *sqliteErrorListener) SyntaxError(_ antlr.Recognizer, _ any, line, column int, msg string, _ antlr.RecognitionException) {
+	el.err = fmt.Sprintf("line %d column %d: %s", line, column+1, msg)
 }
 
 func sqliteParse(sql string) ([]sqliteStmt, error) {
@@ -139,6 +138,7 @@ func sqliteParse(sql string) ([]sqliteStmt, error) {
 	stream := antlr.NewCommonTokenStream(lexer, 0)
 	pp := sqliteparser.NewSQLiteParser(stream)
 	el := &sqliteErrorListener{}
+	pp.RemoveErrorListeners()
 	pp.AddErrorListener(el)
 	tree := pp.Parse()
 	if el.err != "" {

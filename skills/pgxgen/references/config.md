@@ -57,6 +57,45 @@ lexicographic order and skips `*.down.sql`. Use sortable migration names.
 
 The remaining snippets show sections of one schema unless marked otherwise.
 
+## Read Goose migrations
+
+For PostgreSQL, MySQL and SQLite, pgxgen reads the forward section of a
+combined Goose migration. Plain SQL files and separate up and down files
+can share the same directory. The next file can alter a table created by
+the preceding file.
+
+```sql
+-- +goose Up
+CREATE TABLE users (id INTEGER PRIMARY KEY);
+
+-- +goose Down
+DROP TABLE users;
+```
+
+Put each directive on its own line using the spelling shown. Indentation
+is allowed. Use one `-- +goose Up` before any SQL and at most one
+`-- +goose Down` after it. You can place `-- +goose NO TRANSACTION` once
+before Up. Pair `-- +goose StatementBegin` and `-- +goose StatementEnd`
+within the same section. Blocks cannot nest. pgxgen reads the statements
+as SQL for the selected engine and never executes them. Leave quotes and
+block comments balanced in both sections. Unsupported directives such as
+`ENVSUB ON` and misplaced markers produce a file and line error.
+
+Text inside quoted values, identifiers, PostgreSQL dollar quotes and
+block comments does not split the migration. The embedded sqlc compiler
+checks for `-- +goose Down` at the start of a line even inside a string.
+pgxgen therefore prepares private forward-only inputs for compilation.
+In sqlc diagnostics, each copy has a one-based index in migration order
+and the original filename when it fits. pgxgen adds a lowercase `.sql`
+suffix when required by sqlc.
+
+pgxgen can re-express multiline defaults, simple inserts and PostgreSQL
+function bodies there while preserving values and line numbers. If a
+marker could affect a generated name or enum value, generation stops
+with the source file and line. Rephrase the literal before retrying.
+Your migration files, consolidated DDL and saved sqlc configuration
+retain the original values and project paths.
+
 ## Choose a repository layout
 
 For a package per table, set both prefixes.

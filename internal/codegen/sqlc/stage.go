@@ -34,13 +34,17 @@ func (g *Generator) Render(ctx context.Context, prepared *PreparedConfig, querie
 	return stage.files, nil
 }
 
-func (s *sqlcStage) init(dir string, cfg sqlcConfig) error {
+func (s *sqlcStage) open(dir string) error {
 	root, err := os.MkdirTemp(dir, "stage-")
 	if err != nil {
 		return fmt.Errorf("create sqlc stage: %w", err)
 	}
 	s.root, err = outputpath.RecordDirectory(root)
-	if err != nil {
+	return err
+}
+
+func (s *sqlcStage) init(dir string, cfg sqlcConfig) error {
+	if err := s.open(dir); err != nil {
 		return err
 	}
 	s.config = cfg
@@ -52,7 +56,7 @@ func (s *sqlcStage) init(dir string, cfg sqlcConfig) error {
 		if opts.Package == "" {
 			opts.Package = filepath.Base(opts.Out)
 		}
-		opts.Out = filepath.Join(filepath.Base(root), "out", strconv.Itoa(i))
+		opts.Out = filepath.Join(filepath.Base(s.root.Path), "out", strconv.Itoa(i))
 	}
 	return nil
 }
@@ -109,6 +113,9 @@ func (s *sqlcStage) collect(ctx context.Context, cfg sqlcConfig) error {
 }
 
 func (s *sqlcStage) cleanup() error {
+	if s.root.Path == "" {
+		return nil
+	}
 	if err := s.root.Check(); err != nil {
 		return err
 	}

@@ -2,12 +2,13 @@ package sqlparser
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
 	pg "github.com/sqlc-dev/oliphant"
+	pgparser "github.com/sqlc-dev/oliphant/parser"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 )
 
@@ -20,6 +21,24 @@ type postgresParser struct {
 
 func newPostgresParser() *postgresParser {
 	return &postgresParser{}
+}
+
+func postgresSyntaxError(data string, err error) error {
+	var syntax *pgparser.Error
+	if errors.As(err, &syntax) && syntax.Cursorpos > 0 {
+		line, pos := 1, syntax.Cursorpos
+		for _, r := range data {
+			if pos == 1 {
+				break
+			}
+			if r == '\n' {
+				line++
+			}
+			pos--
+		}
+		return fmt.Errorf("line %d: %w", line, err)
+	}
+	return err
 }
 
 func (p postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
@@ -39,14 +58,14 @@ func (p postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 	migrations := make([]migration, 0, len(files))
 	multiSchema := false
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, _, err := ReadMigration(file, "postgresql")
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", file, err)
+			return nil, err
 		}
 
-		result, err := pg.Parse(string(data))
+		result, err := pg.Parse(data)
 		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", file, err)
+			return nil, fmt.Errorf("parse %s: %w", file, postgresSyntaxError(data, err))
 		}
 
 		migrations = append(migrations, migration{file, result.Stmts})
