@@ -1,5 +1,5 @@
 -- name: {{ .MethodName }} :exec
 UPDATE {{ .TableName }}
-	SET {{ .SoftDeleteColumn }} = now()
+	SET {{ .SoftDeleteColumn }} = {{ timestamp }}
 {{ .WhereClause }};
 

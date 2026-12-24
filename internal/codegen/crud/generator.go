@@ -210,8 +210,8 @@ func (g *Generator) buildTemplateData(
 		}
 
 	case "batch_create":
-		if g.eng.Name() == "sqlite" {
-			return nil, "", errors.New("batch_create is not supported for SQLite (sqlc :copyfrom requires pgx or go-sql-driver/mysql)")
+		if err := g.eng.CheckBatchCreate(engine.SQLOnly); err != nil {
+			return nil, "", err
 		}
 		columns = filterColumns(allColumns, skip)
 		// CopyFrom cannot execute expressions. Leave these columns to database defaults.
@@ -251,6 +251,7 @@ func (g *Generator) renderTemplate(name string, data *TemplateData) ([]byte, err
 	}
 
 	funcMap := template.FuncMap{
+		"timestamp":        g.eng.TimestampFunc,
 		"joinNames":        joinNames,
 		"joinPlaceholders": joinPlaceholders,
 		"joinSetClauses":   joinSetClauses,

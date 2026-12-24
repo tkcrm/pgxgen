@@ -12,11 +12,6 @@ type Engine interface {
 	// MySQL/SQLite: ?, ?, ?
 	ParamPlaceholder(index int) string
 
-	// BoolCast wraps an expression with a boolean cast if needed.
-	// PostgreSQL: expr::boolean
-	// MySQL/SQLite: expr (no cast)
-	BoolCast(expr string) string
-
 	// TimestampFunc returns the current timestamp function.
 	// PostgreSQL: now()
 	// MySQL: NOW()
@@ -26,11 +21,14 @@ type Engine interface {
 	// SupportsReturning returns true if the engine supports RETURNING clause.
 	SupportsReturning() bool
 
-	// BatchInsertStrategy returns the batch insert strategy.
-	// PostgreSQL: copyfrom (uses pgx CopyFrom)
-	// MySQL/SQLite: multi-values
-	BatchInsertStrategy() string
+	// CheckBatchCreate checks the built-in :copyfrom operation for SQL-only
+	// output or for sqlc's effective Go query package.
+	CheckBatchCreate(sqlPackage string) error
 }
+
+// SQLOnly skips driver requirements, but still checks dialect support.
+// An omitted sqlc.defaults.sql_package resolves to database/sql instead.
+const SQLOnly = ""
 
 // New creates an Engine for the given engine name.
 func New(name string) (Engine, error) {
