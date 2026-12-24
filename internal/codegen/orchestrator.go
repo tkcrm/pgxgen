@@ -46,13 +46,33 @@ func (o *Orchestrator) shouldRun(target string, opts GenerateOpts) bool {
 
 // Generate runs all configured generators.
 func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]GenerationResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	plan, err := o.prepare(opts)
 	if err != nil {
 		return nil, err
 	}
 
+	results, err := o.render(ctx, plan, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := WriteResultsContext(ctx, results, opts.DryRun); err != nil {
+		return nil, fmt.Errorf("apply generation: %w", err)
+	}
+	return results, nil
+}
+
+// render computes every requested output without publishing project files.
+// sqlc must see all generated queries, including ones from a later schema.
+func (o *Orchestrator) render(ctx context.Context, plan *generationPlan, opts GenerateOpts) ([]GenerationResult, error) {
 	var allResults []GenerationResult
+	queries := make(sqlcgen.QueryOverlay)
 	for _, input := range plan.inputs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		schema, cat := *input.schema, input.catalog
 		start := time.Now()
 		o.logger.Infof("generating for schema %q (engine: %s)", schema.Name, schema.Engine)
@@ -86,6 +106,13 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 			debugf("generate custom queries: %s (%d files)", time.Since(stepStart), len(results))
 		}
 
+		for _, result := range allResults[firstResult:] {
+			if result.readErr != nil {
+				return nil, result.readErr
+			}
+			queries[result.dest] = sqlcgen.File{Path: result.Path, Content: result.Content}
+		}
+
 		// 2. Generate models (reuses parsed catalog + sqlc config for overrides/defaults)
 		if o.shouldRun("models", opts) && schema.Models != nil {
 			stepStart := time.Now()
@@ -97,37 +124,32 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 			debugf("generate models: %s", time.Since(stepStart))
 		}
 
-		// sqlc reads this schema's queries and model package from disk.
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := WriteResults(allResults[firstResult:], opts.DryRun); err != nil {
-			return nil, fmt.Errorf("write results for schema %s: %w", schema.Name, err)
-		}
-
-		// 3. Run sqlc — skipped in dry-run because sqlc has no preview mode and
-		// its inputs (CRUD SQL) were not written to disk.
-		if !opts.DryRun && o.shouldRun("sqlc", opts) && schema.Sqlc != nil {
-			stepStart := time.Now()
-			gen := sqlcgen.NewGenerator(o.logger, o.configDir)
-			if err := gen.RunPrepared(ctx, input.sqlc); err != nil {
-				return nil, fmt.Errorf("run sqlc for schema %s: %w", schema.Name, err)
-			}
-			debugf("sqlc generate: %s", time.Since(stepStart))
-		}
-
-		o.logger.Infof("schema %q generated in %s", schema.Name, time.Since(start))
+		o.logger.Infof("schema %q rendered in %s", schema.Name, time.Since(start))
 	}
 
-	start := len(allResults)
 	for _, file := range plan.constants {
 		allResults = append(allResults, PrepareResult(file.Path, file.Content))
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if opts.DryRun {
+		return allResults, nil
 	}
-	if err := WriteResults(allResults[start:], opts.DryRun); err != nil {
-		return nil, fmt.Errorf("write constants: %w", err)
+
+	gen := sqlcgen.NewGenerator(o.logger, o.configDir)
+	for _, input := range plan.inputs {
+		if input.sqlc == nil {
+			continue
+		}
+		start := time.Now()
+		files, err := gen.Render(ctx, input.sqlc, queries)
+		if err != nil {
+			return nil, fmt.Errorf("run sqlc for schema %s: %w", input.schema.Name, err)
+		}
+		for _, file := range files {
+			allResults = append(allResults, PrepareResult(file.Path, file.Content))
+		}
+		if opts.Debug {
+			o.logger.Infof("[debug] sqlc generate: %s", time.Since(start))
+		}
 	}
 	return allResults, nil
 }

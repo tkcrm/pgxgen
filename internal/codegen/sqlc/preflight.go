@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
 )
 
@@ -68,16 +67,19 @@ func (p *PreparedConfig) Outputs(configDir string) []Output {
 // CheckQuerySource accepts handwritten SQL as well as files produced before
 // this schema's sqlc invocation. A glob can select a file or a directory.
 func CheckQuerySource(configDir, source string, planned map[string]bool) error {
-	pattern, err := outputpath.Resolve(configDir, source)
+	patterns, err := queryPatterns(resolveDir(configDir, source))
 	if err != nil {
 		return err
 	}
-	if planned[pattern] {
-		return nil
-	}
-	if strings.ContainsAny(pattern, "*?[]") {
+	for _, pattern := range patterns {
+		if planned[pattern.physical] {
+			return nil
+		}
+		if !strings.ContainsAny(pattern.physical, "*?[]") {
+			continue
+		}
 		for path := range planned {
-			match, err := filepath.Match(pattern, path)
+			match, err := pattern.matches(path, path)
 			if err != nil {
 				return err
 			}

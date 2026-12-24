@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/pkg/logger"
 	"gopkg.in/yaml.v3"
@@ -45,44 +47,67 @@ func (g *Generator) RunContext(ctx context.Context, schema *config.SchemaConfig)
 	if err != nil {
 		return err
 	}
-	return g.RunPrepared(ctx, prepared)
+	return g.run(ctx, prepared, nil, nil)
 }
 
-// RunPrepared runs sqlc using the settings resolved during preflight.
-func (g *Generator) RunPrepared(ctx context.Context, prepared *PreparedConfig) (result error) {
+func (g *Generator) run(ctx context.Context, prepared *PreparedConfig, queries QueryOverlay, stage *sqlcStage) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cfg, schema := prepared.cfg, prepared.schema
+	cfg, schema := *prepared.cfg, prepared.schema
+	cfg.SQL = slices.Clone(cfg.SQL)
 	if len(cfg.SQL) == 0 {
 		g.logger.Info("no sqlc entries to generate, skipping sqlc")
 		return nil
 	}
 
 	pgxgenDir := filepath.Join(g.configDir, ".pgxgen")
-	if err := prepareQueries(pgxgenDir, cfg.SQL); err != nil {
-		return err
-	}
-	data, err := yaml.Marshal(cfg)
-	if err != nil {
-		return fmt.Errorf("marshal sqlc config: %w", err)
-	}
-
-	err = os.Mkdir(pgxgenDir, 0o755)
+	err := os.Mkdir(pgxgenDir, 0o755)
 	if err != nil && !errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("create .pgxgen dir: %w", err)
 	}
 	if err == nil {
 		// Only remove our own directory, and only if it is still empty.
-		defer func() { _ = os.Remove(pgxgenDir) }()
+		dir, err := outputpath.RecordDirectory(pgxgenDir)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if dir.Check() == nil {
+				_ = os.Remove(dir.Path)
+			}
+		}()
 	}
 
+	if stage != nil {
+		if err := stage.init(pgxgenDir, cfg); err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, stage.cleanup()) }()
+	}
+	if err := resolveQueries(pgxgenDir, cfg.SQL, queries, stage); err != nil {
+		return err
+	}
+	active := cfg
+	if stage != nil {
+		active = stage.config
+	}
+	data, err := yaml.Marshal(active)
+	if err != nil {
+		return fmt.Errorf("marshal sqlc config: %w", err)
+	}
 	path, err := writeTemporary(pgxgenDir, "sqlc-run-*.yaml", data)
 	if err != nil {
 		return err
 	}
-	defer func() { result = errors.Join(result, removeTemporary(path)) }()
+	defer func() { result = errors.Join(result, path.Remove()) }()
 	if schema.Sqlc != nil && schema.Sqlc.KeepGeneratedConfig {
+		if stage != nil {
+			data, err = yaml.Marshal(cfg)
+			if err != nil {
+				return fmt.Errorf("marshal sqlc snapshot: %w", err)
+			}
+		}
 		snapshot := filepath.Join(pgxgenDir, snapshotName(schema.Name, data))
 		if err := keepSnapshot(snapshot, data); err != nil {
 			return err
@@ -90,30 +115,33 @@ func (g *Generator) RunPrepared(ctx context.Context, prepared *PreparedConfig) (
 		g.logger.Infof("sqlc config saved to %s", snapshot)
 	}
 
-	if err := g.invoke(ctx, path); err != nil {
+	if err := g.invoke(ctx, path.Path); err != nil {
 		return err
+	}
+	if stage != nil {
+		if err := stage.collect(ctx, cfg); err != nil {
+			return err
+		}
 	}
 	g.logger.Info("sqlc generate completed successfully")
 	return nil
 }
 
-func writeTemporary(dir, pattern string, data []byte) (string, error) {
+func writeTemporary(dir, pattern string, data []byte) (outputpath.TemporaryFile, error) {
 	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return "", fmt.Errorf("create temporary sqlc config: %w", err)
+		return outputpath.TemporaryFile{}, fmt.Errorf("create temporary sqlc config: %w", err)
 	}
+	info, err := tmp.Stat()
+	if err != nil {
+		return outputpath.TemporaryFile{}, errors.Join(err, tmp.Close())
+	}
+	file := outputpath.TemporaryFile{Path: tmp.Name(), Info: info}
 	_, err = tmp.Write(data)
 	if err := errors.Join(err, tmp.Close()); err != nil {
-		return "", errors.Join(fmt.Errorf("write temporary sqlc config: %w", err), removeTemporary(tmp.Name()))
+		return outputpath.TemporaryFile{}, errors.Join(fmt.Errorf("write temporary sqlc config: %w", err), file.Remove())
 	}
-	return tmp.Name(), nil
-}
-
-func removeTemporary(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove temporary sqlc config: %w", err)
-	}
-	return nil
+	return file, nil
 }
 
 // Include the full schema name in the digest. Sanitized filename prefixes
@@ -142,8 +170,8 @@ func keepSnapshot(path string, data []byte) (result error) {
 	if err != nil {
 		return err
 	}
-	defer func() { result = errors.Join(result, removeTemporary(tmp)) }()
-	if err := os.Link(tmp, path); err == nil {
+	defer func() { result = errors.Join(result, tmp.Remove()) }()
+	if err := os.Link(tmp.Path, path); err == nil {
 		return nil
 	} else if !errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("save sqlc snapshot: %w", err)

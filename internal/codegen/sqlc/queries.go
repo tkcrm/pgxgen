@@ -1,19 +1,28 @@
 package sqlc
 
 import (
+	"errors"
 	"fmt"
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
+	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/lexer"
 )
 
 // sqlc reports only the second declaration and exits the process on a
 // duplicate. Check each package's query namespace before invoking it.
 func prepareQueries(configDir string, entries []sqlcSQLEntry) error {
+	return resolveQueries(configDir, entries, nil, nil)
+}
+
+// The snapshot retains project paths. The private sqlc invocation receives
+// explicit paths to the same queries, including freshly rendered files.
+func resolveQueries(configDir string, entries []sqlcSQLEntry, overlay QueryOverlay, stage *sqlcStage) error {
 	dir, err := filepath.Abs(configDir)
 	if err != nil {
 		return err
@@ -21,7 +30,7 @@ func prepareQueries(configDir string, entries []sqlcSQLEntry) error {
 	owners := make(map[string]string)
 	for i := range entries {
 		entry := &entries[i]
-		files, err := queryFiles(dir, entry.Queries)
+		files, err := overlay.files(dir, entry.Queries)
 		if err != nil {
 			return fmt.Errorf("resolve queries for %q: %w", entry.Gen.Go.Out, err)
 		}
@@ -29,7 +38,7 @@ func prepareQueries(configDir string, entries []sqlcSQLEntry) error {
 		names := make(map[string]string)
 		var unique queryPaths
 		for _, file := range files {
-			key, err := filepath.EvalSymlinks(file)
+			key, err := outputpath.Resolve("", file)
 			if err != nil {
 				return err
 			}
@@ -45,9 +54,18 @@ func prepareQueries(configDir string, entries []sqlcSQLEntry) error {
 				return err
 			}
 			unique = append(unique, rel)
-			data, err := os.ReadFile(file)
-			if err != nil {
-				return fmt.Errorf("read query file: %w", err)
+			query, generated := overlay[key]
+			data := query.Content
+			if !generated {
+				data, err = os.ReadFile(file)
+				if err != nil {
+					return fmt.Errorf("read query file: %w", err)
+				}
+			}
+			if stage != nil {
+				if err := stage.addQuery(i, rel, data, generated); err != nil {
+					return err
+				}
 			}
 			for j, name := range queryNames(string(data), lexer.Dialect(entry.Engine)) {
 				origin := fmt.Sprintf("%q at %s (query %d)", name, file, j+1)
@@ -69,6 +87,13 @@ func prepareQueries(configDir string, entries []sqlcSQLEntry) error {
 
 // Match sqlc's non-recursive discovery and case-sensitive exclusions.
 func queryFiles(dir string, paths queryPaths) ([]string, error) {
+	return QueryOverlay(nil).files(dir, paths)
+}
+
+// QueryOverlay maps resolved output paths to the SQL rendered in this run.
+type QueryOverlay map[string]File
+
+func (overlay QueryOverlay) files(dir string, paths queryPaths) ([]string, error) {
 	var files []string
 	add := func(path string) {
 		if !strings.HasPrefix(filepath.Base(path), ".") && strings.HasSuffix(path, ".sql") && !strings.HasSuffix(path, ".down.sql") {
@@ -76,7 +101,12 @@ func queryFiles(dir string, paths queryPaths) ([]string, error) {
 		}
 	}
 	for _, source := range paths {
+		start := len(files)
 		pattern := resolveDir(dir, source)
+		planned, err := overlay.match(pattern)
+		if err != nil {
+			return nil, err
+		}
 		matches := []string{pattern}
 		if strings.ContainsAny(pattern, "*?[]") {
 			var err error
@@ -87,6 +117,9 @@ func queryFiles(dir string, paths queryPaths) ([]string, error) {
 		}
 		for _, path := range matches {
 			info, err := os.Stat(path)
+			if errors.Is(err, os.ErrNotExist) && len(planned) != 0 {
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -104,8 +137,108 @@ func queryFiles(dir string, paths queryPaths) ([]string, error) {
 				}
 			}
 		}
+		for _, path := range planned {
+			add(path)
+		}
+		slices.Sort(files[start:])
 	}
 	return files, nil
+}
+
+// Resolve wildcard directory components before comparing physical paths.
+// For queries/*/*.sql, queries/alias may point outside queries. Glob on
+// the full pattern alone cannot discover a file we have not written yet.
+type queryPattern struct {
+	logical, physical string
+}
+
+func queryPatterns(pattern string) ([]queryPattern, error) {
+	absolute, err := filepath.Abs(pattern)
+	if err != nil {
+		return nil, err
+	}
+	var patterns []queryPattern
+	add := func(path string) error {
+		resolved, err := outputpath.Resolve("", path)
+		if err != nil {
+			return err
+		}
+		patterns = append(patterns, queryPattern{path, resolved})
+		return nil
+	}
+	if err := add(absolute); err != nil {
+		return nil, err
+	}
+	for dir := absolute; strings.ContainsAny(dir, "*?[]"); dir = filepath.Dir(dir) {
+		if !strings.ContainsAny(filepath.Base(dir), "*?[]") {
+			continue
+		}
+		matches, err := filepath.Glob(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, match := range matches {
+			info, err := os.Stat(match)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+			suffix := strings.TrimPrefix(absolute, dir)
+			if err := add(filepath.Join(match, suffix)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return patterns, nil
+}
+
+func (p queryPattern) matches(path, logical string) (bool, error) {
+	if ok, err := filepath.Match(p.logical, logical); ok || err != nil {
+		return ok, err
+	}
+	return filepath.Match(p.physical, path)
+}
+
+// Existing files retain their spelling, including symlinks, and read
+// their new contents through the resolved key in resolveQueries.
+func (overlay QueryOverlay) match(pattern string) ([]string, error) {
+	if len(overlay) == 0 {
+		return nil, nil
+	}
+	patterns, err := queryPatterns(pattern)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	for path, query := range overlay {
+		file, err := filepath.Abs(query.Path)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range patterns {
+			ok, err := p.matches(path, file)
+			if err == nil && !ok {
+				ok, err = p.matches(filepath.Dir(path), filepath.Dir(file))
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+				if p.physical == filepath.Dir(path) {
+					file = filepath.Join(p.logical, filepath.Base(path))
+				} else if filepath.Dir(p.physical) == filepath.Dir(path) {
+					file = filepath.Join(filepath.Dir(p.logical), filepath.Base(path))
+				}
+				found = append(found, file)
+			} else if err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	return found, nil
 }
 
 // sqlc emits a package-level constant for each query. Its default name
