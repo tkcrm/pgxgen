@@ -113,10 +113,18 @@ rendered SQL, handwritten queries or `custom_queries` for selectivity.
 - Use `skip_columns` for database-generated values or immutable fields.
 - `column_values` injects fixed SQL expressions. Quote SQL strings inside YAML,
   for example `status: "'active'"`. Keep user input in query parameters.
-- `returning: "*"` or a column list on PostgreSQL and SQLite adds
-  `RETURNING` and selects `:one`. MySQL uses `:exec`.
+- For `create` and `update`, set `returning: "*"` or list the columns you want
+  back. Without `returning`, both methods use `:exec`.
 - `batch_create` omits skipped columns and columns with fixed expressions.
   Supply database defaults for those values.
+
+### Built-in CRUD support
+
+| Engine | With `returning` | Soft-delete timestamp | Batch SQL only | Batch with sqlc |
+| --- | --- | --- | --- | --- |
+| PostgreSQL | `RETURNING`, `:one` | `now()` | Yes | `pgx/v4` or `pgx/v5` |
+| MySQL | Ignored, `:exec` | `NOW()` | Yes | Unavailable |
+| SQLite | `RETURNING`, `:one` | `datetime('now')` | No | Unavailable |
 
 ### Batch inserts
 
@@ -130,9 +138,13 @@ check the driver before writing any files.
   Omitting it selects `database/sql`. Setting `models.sql_package` alone
   does not change the query driver.
 - **MySQL** requires `sql_driver: github.com/go-sql-driver/mysql` for
-  `:copyfrom`. pgxgen does not expose this option. A custom batch template
-  using `:exec` can generate Go without `:copyfrom`.
-- **SQLite** does not support `batch_create`, even for SQL-only output.
+  `:copyfrom`. pgxgen does not expose this option.
+- **SQLite** does not support `batch_create`, even for SQL-only output
+  or custom templates.
+
+On PostgreSQL and MySQL, a custom batch template using `:exec` can generate
+Go without `:copyfrom`. The driver check applies when the rendered SQL uses
+`:copyfrom`.
 
 For PostgreSQL and MySQL, `pgxgen generate crud` writes the SQL without
 running sqlc. You can also omit the `sqlc` section to disable Go query
@@ -212,5 +224,7 @@ tables:
 Add a nullable timestamp column to the migration. The delete method sets
 that column to the current time. The four read methods filter on
 `deleted_at IS NULL`, including when no other condition exists.
-For custom read templates, `{{ .ReadWhere }}` combines both conditions.
+In a custom `soft_delete.sql.tmpl`, `{{ timestamp }}` renders the engine's
+current time expression. For custom read templates, `{{ .ReadWhere }}`
+combines both conditions.
 Handwritten queries must include their own soft-delete filter.
