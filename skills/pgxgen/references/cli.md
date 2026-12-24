@@ -208,7 +208,7 @@ When `pgxgen generate` runs, the orchestrator executes these steps in order:
 3. **Generate CRUD SQL** — For each table with `crud.methods`, render engine-specific templates to `{queries_dir}/{table}_gen.sql`
 4. **Generate custom queries** — Wrap `custom_queries` SQL in sqlc comment format
 5. **Generate Go models** — Map SQL types to Go types, render structs with tags to `{models.output_dir}/{output_file_name}`
-6. **Run sqlc** — Build `.pgxgen/sqlc.yaml`, invoke sqlc, post-process output (remove duplicate models.go, fix imports)
+6. **Run sqlc** — Build `.pgxgen/sqlc.yaml` and invoke sqlc. When pgxgen generates shared models, sqlc imports that package directly.
 7. **Generate constants** — Render table/column name constants to `{output_dir}/constants_gen.go`
 8. **Write results** — Persist all generated files to disk (or preview with `--dry-run`)
 

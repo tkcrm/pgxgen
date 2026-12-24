@@ -233,6 +233,17 @@ func TestEmitDbAndJsonTags(t *testing.T) {
 	assert.Contains(t, output, "\tCreatedAt time.Time `db:\"created_at\" json:\"created_at\"`")
 }
 
+func TestCustomTagEscaping(t *testing.T) {
+	output := render(t, &config.ModelsConfig{
+		PackageName: "models",
+		CustomTags: []config.CustomTagConfig{
+			{Name: "example", Format: `a "quoted" value`},
+		},
+	}, newTestCatalog(), nil, nil)
+
+	assert.Contains(t, output, `example:"a \"quoted\" value"`)
+}
+
 func TestEmitTagsFromSqlcDefaults(t *testing.T) {
 	output := render(
 		t,
@@ -488,4 +499,44 @@ func TestSkipNonExistentTable(t *testing.T) {
 	assert.Contains(t, output, "type Author struct {")
 	assert.Contains(t, output, "type TodoStatus string")
 	assert.Contains(t, output, "type PriorityLevel string")
+}
+
+func TestSharedModelIdentifiers(t *testing.T) {
+	defaults := &config.SqlcDefaultsConfig{}
+	overrides := &config.SqlcOverridesConfig{Rename: map[string]string{"sku": "SKU"}}
+	for _, tt := range []struct{ column, field string }{
+		{"role_ids", "RoleIds"},
+		{"user_id", "UserID"},
+		{"sku", "SKU"},
+		{"shop.name", "ShopName"},
+		{"42_items", "_42Items"},
+		{"étiquette", "Étiquette"},
+	} {
+		t.Run(tt.column, func(t *testing.T) {
+			assert.Equal(t, tt.field, modelIdentifier(tt.column, overrides, defaults))
+		})
+	}
+	assert.Equal(t, "RoleIDs", modelIdentifier("role_ids", nil, nil))
+}
+
+func TestSharedModelSingularNames(t *testing.T) {
+	for _, tt := range []struct{ table, name string }{
+		{"campus", "campus"}, {"meta", "meta"}, {"metadata", "metadata"},
+		{"calories", "calorie"}, {"waves", "wave"}, {"orders", "order"},
+	} {
+		t.Run(tt.table, func(t *testing.T) {
+			assert.Equal(t, tt.name, singularTableName(tt.table))
+		})
+	}
+}
+
+func TestSharedModelHandwrittenNullableEnum(t *testing.T) {
+	cfg := &config.ModelsConfig{PackageName: "models", CustomTypes: []string{"NullTodoStatus"}}
+	out := render(t, cfg, newTestCatalog(), nil, &config.SqlcDefaultsConfig{})
+	assert.NotContains(t, out, "type NullTodoStatus ")
+	assert.Contains(t, out, "type NullPriorityLevel = sql.Null[PriorityLevel]")
+}
+
+func TestSharedModelOverrideModifiers(t *testing.T) {
+	assert.Equal(t, "[]*Code", extractGoType(map[string]any{"type": "Code", "pointer": true, "slice": true}))
 }

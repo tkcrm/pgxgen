@@ -1,6 +1,7 @@
 package sqlparser
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -600,10 +601,7 @@ func convertSqliteDropStmt(ctx sqliteparser.IDrop_stmtContext) sqliteStmt {
 }
 
 func (p *sqliteParser) handleCreateTable(cat *catalog.Catalog, ct *sqliteCreateTable) {
-	schemaName := ct.Schema
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(ct.Schema, cat.DefaultSchema)
 
 	schema := p.getOrCreateSchema(cat, schemaName)
 
@@ -629,10 +627,7 @@ func (p *sqliteParser) handleCreateTable(cat *catalog.Catalog, ct *sqliteCreateT
 }
 
 func (p *sqliteParser) handleAlterTable(cat *catalog.Catalog, at *sqliteAlterTable) {
-	schemaName := at.Schema
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(at.Schema, cat.DefaultSchema)
 
 	table := p.findTable(cat, schemaName, at.Table)
 	if table == nil {
@@ -661,10 +656,7 @@ func (p *sqliteParser) handleAlterTable(cat *catalog.Catalog, at *sqliteAlterTab
 }
 
 func (p *sqliteParser) handleCreateIndex(cat *catalog.Catalog, ci *sqliteCreateIndex) {
-	schemaName := ci.Schema
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(ci.Schema, cat.DefaultSchema)
 
 	table := p.findTable(cat, schemaName, ci.TableName)
 	if table == nil {
@@ -675,10 +667,7 @@ func (p *sqliteParser) handleCreateIndex(cat *catalog.Catalog, ci *sqliteCreateI
 }
 
 func (p *sqliteParser) handleDropIndex(cat *catalog.Catalog, di *sqliteDropIndex) {
-	schemaName := di.Schema
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(di.Schema, cat.DefaultSchema)
 
 	for _, s := range cat.Schemas {
 		if s.Name == schemaName {
@@ -708,10 +697,7 @@ func (p *sqliteParser) findTable(cat *catalog.Catalog, schemaName, tableName str
 }
 
 func (p *sqliteParser) handleDropTable(cat *catalog.Catalog, dt *sqliteDropTable) {
-	schemaName := dt.Schema
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(dt.Schema, cat.DefaultSchema)
 
 	for _, s := range cat.Schemas {
 		if s.Name == schemaName {
@@ -779,10 +765,7 @@ func convertSqliteCreateView(ctx sqliteparser.ICreate_view_stmtContext) *sqliteC
 }
 
 func (p *sqliteParser) handleCreateView(cat *catalog.Catalog, cv *sqliteCreateView) {
-	schemaName := cv.Schema
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(cv.Schema, cat.DefaultSchema)
 
 	schema := p.getOrCreateSchema(cat, schemaName)
 
@@ -808,7 +791,7 @@ func (p *sqliteParser) handleCreateView(cat *catalog.Catalog, cv *sqliteCreateVi
 func (p *sqliteParser) resolveViewColumns(cat *catalog.Catalog, cv *sqliteCreateView) []*catalog.Column {
 	// If explicit column names are provided, use them with fallback type "any"
 	if len(cv.ColumnNames) > 0 {
-		var columns []*catalog.Column
+		columns := make([]*catalog.Column, 0, len(cv.ColumnNames))
 		for _, name := range cv.ColumnNames {
 			columns = append(columns, &catalog.Column{
 				Name:     name,
@@ -1012,10 +995,7 @@ func (p *sqliteParser) findSqliteColumnType(cat *catalog.Catalog, tableName, col
 }
 
 func (p *sqliteParser) handleDropView(cat *catalog.Catalog, dv *sqliteDropView) {
-	schemaName := dv.Schema
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(dv.Schema, cat.DefaultSchema)
 
 	for _, s := range cat.Schemas {
 		if s.Name == schemaName {

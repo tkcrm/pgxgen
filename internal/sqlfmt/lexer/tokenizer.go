@@ -3,6 +3,7 @@ package lexer
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -171,7 +172,7 @@ func (t *tokenizer) scan() (Token, error) {
 			chNext, _, errNext := t.r.ReadRune()
 			if errNext != nil {
 				if errNext.Error() == "EOF" {
-					return Token{}, fmt.Errorf("unexpected EOF expected closing quote")
+					return Token{}, errors.New("unexpected EOF expected closing quote")
 				} else {
 					return Token{}, errNext
 				}
@@ -196,7 +197,7 @@ func (t *tokenizer) scan() (Token, error) {
 			chNext, _, errNext := t.r.ReadRune()
 			if errNext != nil {
 				if errNext.Error() == "EOF" {
-					return Token{}, fmt.Errorf("unexpected EOF expected closing backtick")
+					return Token{}, errors.New("unexpected EOF expected closing backtick")
 				} else {
 					return Token{}, errNext
 				}
@@ -441,7 +442,7 @@ func (t *tokenizer) peekJsonArrow(buf *bytes.Buffer) bool {
 		}
 		if ch == '>' {
 			// Found '->' pattern. Consume all peeked bytes.
-			for i := 0; i < peekLen; i++ {
+			for range peekLen {
 				_, _, _ = t.r.ReadRune()
 			}
 			buf.WriteRune('>')
@@ -478,7 +479,7 @@ func (t *tokenizer) readDollarTag(buf *bytes.Buffer) (string, error) {
 			for _, r := range consumed {
 				buf.WriteRune(r)
 			}
-			return "", fmt.Errorf("unexpected EOF in dollar tag")
+			return "", errors.New("unexpected EOF in dollar tag")
 		}
 		consumed = append(consumed, ch)
 		tag.WriteString(string(ch))
@@ -499,7 +500,7 @@ func (t *tokenizer) readDollarTag(buf *bytes.Buffer) (string, error) {
 			for _, r := range consumed[:len(consumed)-1] {
 				buf.WriteRune(r)
 			}
-			return "", fmt.Errorf("invalid dollar tag character")
+			return "", errors.New("invalid dollar tag character")
 		}
 	}
 }
@@ -510,7 +511,7 @@ func (t *tokenizer) readDollarBody(buf *bytes.Buffer, tag string) (string, error
 	for {
 		ch, _, err := t.r.ReadRune()
 		if err != nil {
-			return "", fmt.Errorf("unexpected EOF in dollar-quoted string")
+			return "", errors.New("unexpected EOF in dollar-quoted string")
 		}
 		buf.WriteRune(ch)
 		body.WriteRune(ch)

@@ -110,10 +110,8 @@ func processPunctuation(rs []Formatter, WHITESPACE string) ([]Formatter, error) 
 				}
 				result = append(result, Token{
 					Options: token.Options,
-					Token: lexer.Token{
-						Type:  lexer.SURROUNDING,
-						Value: surrounding,
-					},
+					Type:    lexer.SURROUNDING,
+					Value:   surrounding,
 				})
 				skipRange += sr
 			default:
@@ -127,24 +125,23 @@ func processPunctuation(rs []Formatter, WHITESPACE string) ([]Formatter, error) 
 }
 
 // returns surrounding area including punctuation such as {xxx, xxx}
-func extractSurroundingArea(rs []Formatter, WHITESPACE string) (string, int, error) {
+func extractSurroundingArea(rs []Formatter, whitespace string) (string, int, error) {
 	var (
 		countOfStart int
 		countOfEnd   int
-		result       string
+		result       strings.Builder
 		skipRange    int
 	)
 	for i, r := range rs {
 		if token, ok := r.(Token); ok {
-			switch {
-			case token.Type == lexer.COMMA || token.Type == lexer.STARTBRACKET || token.Type == lexer.STARTBRACE || token.Type == lexer.ENDBRACKET || token.Type == lexer.ENDBRACE:
-				result += fmt.Sprint(token.Value)
-				// for next token of StartToken
-			case i == 1:
-				result += fmt.Sprint(token.Value)
+			switch token.Type {
+			case lexer.COMMA, lexer.STARTBRACKET, lexer.STARTBRACE, lexer.ENDBRACKET, lexer.ENDBRACE:
 			default:
-				result += fmt.Sprint(WHITESPACE + token.Value)
+				if i != 1 {
+					result.WriteString(whitespace)
+				}
 			}
+			result.WriteString(token.Value)
 
 			if token.Type == lexer.STARTBRACKET || token.Type == lexer.STARTBRACE || token.Type == lexer.STARTPARENTHESIS {
 				countOfStart++
@@ -162,7 +159,7 @@ func extractSurroundingArea(rs []Formatter, WHITESPACE string) (string, int, err
 			return "", -1, errors.New("group type is not supposed be here")
 		}
 	}
-	return result, skipRange, nil
+	return result.String(), skipRange, nil
 }
 
 func write(

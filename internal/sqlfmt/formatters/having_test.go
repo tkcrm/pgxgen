@@ -18,8 +18,8 @@ func TestFormatHaving(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.HAVING, Value: "HAVING"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxxxxx"}},
+				Token{Options: options, Type: lexer.HAVING, Value: "HAVING"},
+				Token{Options: options, Type: lexer.IDENT, Value: "xxxxxxxx"},
 			},
 			want: "\nHAVING xxxxxxxx",
 		},

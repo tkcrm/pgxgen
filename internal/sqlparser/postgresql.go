@@ -1,6 +1,7 @@
 package sqlparser
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"slices"
@@ -87,10 +88,7 @@ func (p *postgresParser) handleCreateTable(cat *catalog.Catalog, n *pg.CreateStm
 		return
 	}
 
-	schemaName := n.Relation.Schemaname
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(n.Relation.Schemaname, cat.DefaultSchema)
 	tableName := n.Relation.Relname
 
 	schema := p.getOrCreateSchema(cat, schemaName)
@@ -271,9 +269,7 @@ func (p *postgresParser) handleCreateEnum(cat *catalog.Catalog, n *pg.CreateEnum
 	}
 
 	schemaName, enumName := pgParseTypeName(n.TypeName)
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName = cmp.Or(schemaName, cat.DefaultSchema)
 
 	schema := p.getOrCreateSchema(cat, schemaName)
 
@@ -296,9 +292,7 @@ func (p *postgresParser) handleAlterEnum(cat *catalog.Catalog, n *pg.AlterEnumSt
 	}
 
 	schemaName, enumName := pgParseTypeName(n.TypeName)
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName = cmp.Or(schemaName, cat.DefaultSchema)
 
 	var enum *catalog.Enum
 	for _, s := range cat.Schemas {
@@ -368,9 +362,7 @@ func (p *postgresParser) handleComment(cat *catalog.Catalog, n *pg.CommentStmt) 
 		// Object is a list of names [schema, table]
 		if list, ok := n.Object.Node.(*pg.Node_List); ok {
 			schemaName, tableName := pgParseQualifiedName(list.List)
-			if schemaName == "" {
-				schemaName = cat.DefaultSchema
-			}
+			schemaName = cmp.Or(schemaName, cat.DefaultSchema)
 			for _, s := range cat.Schemas {
 				if s.Name == schemaName {
 					for _, t := range s.Tables {
@@ -386,9 +378,7 @@ func (p *postgresParser) handleComment(cat *catalog.Catalog, n *pg.CommentStmt) 
 	case pg.ObjectType_OBJECT_VIEW:
 		if list, ok := n.Object.Node.(*pg.Node_List); ok {
 			schemaName, viewName := pgParseQualifiedName(list.List)
-			if schemaName == "" {
-				schemaName = cat.DefaultSchema
-			}
+			schemaName = cmp.Or(schemaName, cat.DefaultSchema)
 			for _, s := range cat.Schemas {
 				if s.Name == schemaName {
 					for _, v := range s.Views {
@@ -439,10 +429,7 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 		return
 	}
 
-	schemaName := n.Relation.Schemaname
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(n.Relation.Schemaname, cat.DefaultSchema)
 	tableName := n.Relation.Relname
 
 	table := p.findTable(cat, schemaName, tableName)
@@ -535,10 +522,7 @@ func (p *postgresParser) handleCreateIndex(cat *catalog.Catalog, n *pg.IndexStmt
 		return
 	}
 
-	schemaName := n.Relation.Schemaname
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(n.Relation.Schemaname, cat.DefaultSchema)
 
 	table := p.findTable(cat, schemaName, n.Relation.Relname)
 	if table == nil {
@@ -595,9 +579,7 @@ func (p *postgresParser) handleDrop(cat *catalog.Catalog, n *pg.DropStmt) {
 		for _, obj := range n.Objects {
 			if list, ok := obj.Node.(*pg.Node_List); ok {
 				schemaName, tableName := pgParseQualifiedName(list.List)
-				if schemaName == "" {
-					schemaName = cat.DefaultSchema
-				}
+				schemaName = cmp.Or(schemaName, cat.DefaultSchema)
 				for _, s := range cat.Schemas {
 					if s.Name == schemaName {
 						for i, t := range s.Tables {
@@ -614,9 +596,7 @@ func (p *postgresParser) handleDrop(cat *catalog.Catalog, n *pg.DropStmt) {
 		for _, obj := range n.Objects {
 			if tn, ok := obj.Node.(*pg.Node_TypeName); ok {
 				schemaName, enumName := pgParseTypeName(tn.TypeName.Names)
-				if schemaName == "" {
-					schemaName = cat.DefaultSchema
-				}
+				schemaName = cmp.Or(schemaName, cat.DefaultSchema)
 				for _, s := range cat.Schemas {
 					if s.Name == schemaName {
 						for i, e := range s.Enums {
@@ -633,9 +613,7 @@ func (p *postgresParser) handleDrop(cat *catalog.Catalog, n *pg.DropStmt) {
 		for _, obj := range n.Objects {
 			if list, ok := obj.Node.(*pg.Node_List); ok {
 				schemaName, viewName := pgParseQualifiedName(list.List)
-				if schemaName == "" {
-					schemaName = cat.DefaultSchema
-				}
+				schemaName = cmp.Or(schemaName, cat.DefaultSchema)
 				for _, s := range cat.Schemas {
 					if s.Name == schemaName {
 						for i, v := range s.Views {
@@ -726,10 +704,7 @@ func (p *postgresParser) handleCreateView(cat *catalog.Catalog, n *pg.ViewStmt) 
 		return
 	}
 
-	schemaName := n.View.Schemaname
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(n.View.Schemaname, cat.DefaultSchema)
 	viewName := n.View.Relname
 
 	schema := p.getOrCreateSchema(cat, schemaName)
@@ -766,10 +741,7 @@ func (p *postgresParser) handleRename(cat *catalog.Catalog, n *pg.RenameStmt) {
 		return
 	}
 
-	schemaName := n.Relation.Schemaname
-	if schemaName == "" {
-		schemaName = cat.DefaultSchema
-	}
+	schemaName := cmp.Or(n.Relation.Schemaname, cat.DefaultSchema)
 	table := p.findTable(cat, schemaName, n.Relation.Relname)
 	if table == nil {
 		return

@@ -18,9 +18,9 @@ func TestFormatAnd(t *testing.T) {
 		{
 			name: "normal test",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.AND, Value: "AND"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "something1"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "something2"}},
+				Token{Options: options, Type: lexer.AND, Value: "AND"},
+				Token{Options: options, Type: lexer.IDENT, Value: "something1"},
+				Token{Options: options, Type: lexer.IDENT, Value: "something2"},
 			},
 			want: "\nAND something1 something2",
 		},

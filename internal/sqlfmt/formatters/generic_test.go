@@ -18,9 +18,9 @@ func TestFormatGeneric(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.CREATE, Value: "CREATE"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.TABLE, Value: "TABLE"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "something1"}},
+				Token{Options: options, Type: lexer.CREATE, Value: "CREATE"},
+				Token{Options: options, Type: lexer.TABLE, Value: "TABLE"},
+				Token{Options: options, Type: lexer.IDENT, Value: "something1"},
 			},
 			want: "CREATE TABLE something1",
 		},

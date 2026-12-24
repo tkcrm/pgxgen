@@ -18,10 +18,10 @@ func TestFormatSelect(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.SELECT, Value: "SELECT"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "name"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.COMMA, Value: ","}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "age"}},
+				Token{Options: options, Type: lexer.SELECT, Value: "SELECT"},
+				Token{Options: options, Type: lexer.IDENT, Value: "name"},
+				Token{Options: options, Type: lexer.COMMA, Value: ","},
+				Token{Options: options, Type: lexer.IDENT, Value: "age"},
 			},
 			want: "\nSELECT\n  name,\n  age",
 		},

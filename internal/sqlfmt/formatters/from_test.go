@@ -18,8 +18,8 @@ func TestFormatFrom(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.FROM, Value: "FROM"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "sometable"}},
+				Token{Options: options, Type: lexer.FROM, Value: "FROM"},
+				Token{Options: options, Type: lexer.IDENT, Value: "sometable"},
 			},
 			want: "\nFROM sometable",
 		},

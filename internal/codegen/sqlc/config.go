@@ -1,8 +1,10 @@
 package sqlc
 
 import (
+	"fmt"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 
 	"github.com/tkcrm/pgxgen/internal/config"
 )
@@ -35,6 +37,8 @@ type sqlcGen struct {
 }
 
 type sqlcGenGo struct {
+	OutputModelsImport       string `yaml:"output_models_import,omitempty"`
+	OutputModelsEmit         *bool  `yaml:"output_models_emit,omitempty"`
 	Out                      string `yaml:"out"`
 	Package                  string `yaml:"package,omitempty"`
 	SqlPackage               string `yaml:"sql_package,omitempty"`
@@ -53,12 +57,45 @@ type sqlcGenGo struct {
 	JsonTagsCaseStyle        string `yaml:"json_tags_case_style,omitempty"`
 }
 
-// BuildSqlcConfig constructs a sqlc.yaml config from a pgxgen v2 schema.
+// buildSQLCConfig constructs a sqlc.yaml config from a pgxgen v2 schema.
 // All paths are prefixed with "../" because the generated sqlc.yaml lives in
 // .pgxgen/sqlc.yaml (one level deeper than the project root).
-func BuildSqlcConfig(schema *config.SchemaConfig) *sqlcConfig {
+func buildSQLCConfig(configDir string, schema *config.SchemaConfig) (*sqlcConfig, error) {
 	cfg := &sqlcConfig{
 		Version: "2",
+		SQL:     buildEntries(schema),
+	}
+
+	if len(cfg.SQL) == 0 {
+		return cfg, nil
+	}
+	dir, err := filepath.Abs(configDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve config directory: %w", err)
+	}
+	var modelsImport string
+	if schema.Models != nil {
+		modelsImport, err = modelsImportPath(dir, schema.Models)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for i := range cfg.SQL {
+		opts := &cfg.SQL[i].Gen.Go
+		// sqlc joins out to the config directory even for absolute paths.
+		if filepath.IsAbs(opts.Out) {
+			opts.Out, err = filepath.Rel(filepath.Join(dir, ".pgxgen"), opts.Out)
+			if err != nil {
+				return nil, fmt.Errorf("resolve sqlc output directory: %w", err)
+			}
+		}
+		if schema.Models != nil {
+			if filepath.Join(dir, ".pgxgen", opts.Out) == resolveDir(dir, schema.Models.OutputDir) {
+				return nil, fmt.Errorf("models.output_dir %q must differ from the sqlc output directory", schema.Models.OutputDir)
+			}
+			opts.OutputModelsImport = modelsImport
+			opts.OutputModelsEmit = new(false)
+		}
 	}
 
 	// Map overrides
@@ -75,7 +112,7 @@ func BuildSqlcConfig(schema *config.SchemaConfig) *sqlcConfig {
 		for _, t := range overrides.Types {
 			entry := map[string]any{
 				"db_type": t.DbType,
-				"go_type": t.GoType,
+				"go_type": queryGoType(t.GoType, schema.Models, modelsImport),
 			}
 			if t.Nullable {
 				entry["nullable"] = true
@@ -87,7 +124,7 @@ func BuildSqlcConfig(schema *config.SchemaConfig) *sqlcConfig {
 				"column": c.Column,
 			}
 			if c.GoType != nil {
-				entry["go_type"] = c.GoType
+				entry["go_type"] = queryGoType(c.GoType, schema.Models, modelsImport)
 			}
 			if c.GoStructTag != "" {
 				entry["go_struct_tag"] = c.GoStructTag
@@ -104,15 +141,15 @@ func BuildSqlcConfig(schema *config.SchemaConfig) *sqlcConfig {
 		}
 	}
 
-	// Build SQL entries from tables
+	return cfg, nil
+}
+
+func buildEntries(schema *config.SchemaConfig) []sqlcSQLEntry {
+	var entries []sqlcSQLEntry
 	defaults := getDefaults(schema)
 
 	// Sort table names for deterministic output
-	tableNames := make([]string, 0, len(schema.Tables))
-	for name := range schema.Tables {
-		tableNames = append(tableNames, name)
-	}
-	sort.Strings(tableNames)
+	tableNames := slices.Sorted(maps.Keys(schema.Tables))
 
 	for _, tableName := range tableNames {
 		tableConfig := schema.Tables[tableName]
@@ -166,10 +203,10 @@ func BuildSqlcConfig(schema *config.SchemaConfig) *sqlcConfig {
 			}
 		}
 
-		cfg.SQL = append(cfg.SQL, entry)
+		entries = append(entries, entry)
 	}
 
-	return cfg
+	return entries
 }
 
 func getDefaults(schema *config.SchemaConfig) config.SqlcDefaultsConfig {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -38,6 +38,6 @@ func ResolveSchemaFiles(schemaPath string) ([]string, error) {
 		}
 	}
 
-	sort.Strings(files)
+	slices.Sort(files)
 	return files, nil
 }

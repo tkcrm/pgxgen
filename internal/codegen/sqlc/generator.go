@@ -27,7 +27,10 @@ func NewGenerator(l logger.Logger, configDir string) *Generator {
 
 // Run generates sqlc.yaml and invokes sqlc for the given schema.
 func (g *Generator) Run(schema *config.SchemaConfig) error {
-	cfg := BuildSqlcConfig(schema)
+	cfg, err := buildSQLCConfig(g.configDir, schema)
+	if err != nil {
+		return err
+	}
 
 	if len(cfg.SQL) == 0 {
 		g.logger.Info("no sqlc entries to generate, skipping sqlc")
@@ -66,13 +69,6 @@ func (g *Generator) Run(schema *config.SchemaConfig) error {
 	}
 
 	g.logger.Info("sqlc generate completed successfully")
-
-	// Post-process: remove models.go, replace imports, replace nullable types
-	if schema.Models != nil {
-		if err := PostProcess(g.logger, g.configDir, schema, cfg); err != nil {
-			return fmt.Errorf("sqlc post-process: %w", err)
-		}
-	}
 
 	return nil
 }

@@ -18,11 +18,11 @@ func TestFormatValues(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.VALUES, Value: "VALUES"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxx"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.ON, Value: "ON"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxx"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.DO, Value: "DO"}},
+				Token{Options: options, Type: lexer.VALUES, Value: "VALUES"},
+				Token{Options: options, Type: lexer.IDENT, Value: "xxxxx"},
+				Token{Options: options, Type: lexer.ON, Value: "ON"},
+				Token{Options: options, Type: lexer.IDENT, Value: "xxxxx"},
+				Token{Options: options, Type: lexer.DO, Value: "DO"},
 			},
 			want: "\nVALUES xxxxx\nON xxxxx DO",
 		},

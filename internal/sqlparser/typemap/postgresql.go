@@ -313,7 +313,7 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 		if driver == driverPGXV4 {
 			return "pgtype.Daterange"
 		}
-		return "interface{}"
+		return "any"
 
 	case "tsrange":
 		if driver == driverPGXV5 {
@@ -322,7 +322,7 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 		if driver == driverPGXV4 {
 			return "pgtype.Tsrange"
 		}
-		return "interface{}"
+		return "any"
 
 	case "tstzrange":
 		if driver == driverPGXV5 {
@@ -331,7 +331,7 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 		if driver == driverPGXV4 {
 			return "pgtype.Tstzrange"
 		}
-		return "interface{}"
+		return "any"
 
 	case "numrange":
 		if driver == driverPGXV5 {
@@ -340,7 +340,7 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 		if driver == driverPGXV4 {
 			return "pgtype.Numrange"
 		}
-		return "interface{}"
+		return "any"
 
 	case "int4range":
 		if driver == driverPGXV5 {
@@ -349,7 +349,7 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 		if driver == driverPGXV4 {
 			return "pgtype.Int4range"
 		}
-		return "interface{}"
+		return "any"
 
 	case "int8range":
 		if driver == driverPGXV5 {
@@ -358,13 +358,13 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 		if driver == driverPGXV4 {
 			return "pgtype.Int8range"
 		}
-		return "interface{}"
+		return "any"
 
 	case "hstore":
 		if driver == driverPGXV4 || driver == driverPGXV5 {
 			return "pgtype.Hstore"
 		}
-		return "interface{}"
+		return "any"
 
 	case "bit", "varbit", "pg_catalog.bit", "pg_catalog.varbit":
 		if driver == driverPGXV5 {
@@ -373,37 +373,26 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 		if driver == driverPGXV4 {
 			return "pgtype.Varbit"
 		}
-		return "interface{}"
+		return "any"
 
 	case "void", "any":
-		return "interface{}"
+		return "any"
 
 	default:
 		// Check for enum types.
 		// Column type may be schema-qualified (e.g. "shop.order_status").
 		// When schema-qualified, prefer an exact schema+name match to avoid
 		// collisions between same-named enums in different schemas.
-		defaultSchema := opts.DefaultSchema
-		if defaultSchema == "" {
-			defaultSchema = "public"
-		}
-
-		colSchema := ""
-		bareColumnType := columnType
-		if idx := strings.LastIndex(columnType, "."); idx != -1 {
-			colSchema = columnType[:idx]
-			bareColumnType = columnType[idx+1:]
+		colSchema, bareColumnType, qualified := strings.CutLast(columnType, ".")
+		if !qualified {
+			colSchema, bareColumnType = "", columnType
 		}
 
 		// First pass: if column type is schema-qualified, find exact schema match
 		if colSchema != "" {
 			for _, enum := range enums {
 				if strings.EqualFold(enum.Name, bareColumnType) && strings.EqualFold(enum.Schema, colSchema) {
-					goName := enumGoName(enum, defaultSchema)
-					if notNull {
-						return structName(goName)
-					}
-					return "Null" + structName(goName)
+					return opts.enumType(enum, notNull)
 				}
 			}
 		}
@@ -411,14 +400,10 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 		// Second pass: match by bare name (backward-compatible for non-qualified types)
 		for _, enum := range enums {
 			if strings.EqualFold(enum.Name, columnType) || strings.EqualFold(enum.Name, bareColumnType) {
-				goName := enumGoName(enum, defaultSchema)
-				if notNull {
-					return structName(goName)
-				}
-				return "Null" + structName(goName)
+				return opts.enumType(enum, notNull)
 			}
 		}
-		return "interface{}"
+		return "any"
 	}
 }
 

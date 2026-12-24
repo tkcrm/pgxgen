@@ -104,9 +104,9 @@ type Enum struct {
 // A schema-qualified name matches only that schema; a bare name
 // matches the first table with that name in any schema.
 func (c *Catalog) FindTable(name string) *Table {
-	schemaName, tableName := "", name
-	if idx := strings.LastIndex(name, "."); idx != -1 {
-		schemaName, tableName = name[:idx], name[idx+1:]
+	schemaName, tableName, qualified := strings.CutLast(name, ".")
+	if !qualified {
+		schemaName, tableName = "", name
 	}
 
 	for _, s := range c.Schemas {

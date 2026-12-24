@@ -1,0 +1,27 @@
+version: "2"
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gocritic
+    - modernize
+    - nilerr
+    - perfsprint
+    - prealloc
+    - unconvert
+    - usetesting
+  settings:
+    gocritic:
+      disable-all: true
+      enabled-tags:
+        - diagnostic
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

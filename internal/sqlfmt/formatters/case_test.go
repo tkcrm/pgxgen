@@ -18,11 +18,11 @@ func TestFormatCase(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.CASE, Value: "CASE"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.WHEN, Value: "WHEN"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "something"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "something"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.END, Value: "END"}},
+				Token{Options: options, Type: lexer.CASE, Value: "CASE"},
+				Token{Options: options, Type: lexer.WHEN, Value: "WHEN"},
+				Token{Options: options, Type: lexer.IDENT, Value: "something"},
+				Token{Options: options, Type: lexer.IDENT, Value: "something"},
+				Token{Options: options, Type: lexer.END, Value: "END"},
 			},
 			want: "\nCASE\n  WHEN something something\nEND",
 		},

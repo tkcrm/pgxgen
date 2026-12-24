@@ -3,6 +3,7 @@ package sqlfmt
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -47,7 +48,7 @@ func Format(sql string, options *formatters.Options) (string, error) {
 
 	// Safety check, compare if formatted query still has the same logic as input
 	if !CompareSemantic(sql, sqlFormatted) {
-		return "", fmt.Errorf("formatted result does not match input semantically")
+		return "", errors.New("formatted result does not match input semantically")
 	}
 
 	return sqlFormatted, nil

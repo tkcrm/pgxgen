@@ -18,9 +18,9 @@ func TestFormatOrderBy(t *testing.T) {
 		{
 			name: "normalcase",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.ORDER, Value: "ORDER"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.BY, Value: "BY"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxxx"}},
+				Token{Options: options, Type: lexer.ORDER, Value: "ORDER"},
+				Token{Options: options, Type: lexer.BY, Value: "BY"},
+				Token{Options: options, Type: lexer.IDENT, Value: "xxxxxx"},
 			},
 			want: "\nORDER BY xxxxxx",
 		},

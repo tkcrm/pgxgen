@@ -20,24 +20,24 @@ func TestFormatSubquery(t *testing.T) {
 			name:         "normalcase column area",
 			isColumnArea: true, // In column area all values are indented by one
 			src: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.STARTPARENTHESIS, Value: "("}},
+				Token{Options: options, Type: lexer.STARTPARENTHESIS, Value: "("},
 				&Select{
 					Options: options,
 					Elements: []Formatter{
-						Token{Options: options, Token: lexer.Token{Type: lexer.SELECT, Value: "SELECT"}},
-						Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxxx"}},
+						Token{Options: options, Type: lexer.SELECT, Value: "SELECT"},
+						Token{Options: options, Type: lexer.IDENT, Value: "xxxxxx"},
 					},
 					IndentLevel: 0,
 				},
 				&From{
 					Options: options,
 					Elements: []Formatter{
-						Token{Options: options, Token: lexer.Token{Type: lexer.FROM, Value: "FROM"}},
-						Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxxx"}},
+						Token{Options: options, Type: lexer.FROM, Value: "FROM"},
+						Token{Options: options, Type: lexer.IDENT, Value: "xxxxxx"},
 					},
 					IndentLevel: 0,
 				},
-				Token{Options: options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}},
+				Token{Options: options, Type: lexer.ENDPARENTHESIS, Value: ")"},
 			},
 			want: "\n(\n  SELECT\n    xxxxxx\n  FROM xxxxxx\n)",
 		},
@@ -45,24 +45,24 @@ func TestFormatSubquery(t *testing.T) {
 			name:         "normalcase outside column area",
 			isColumnArea: false, // No additional indent outside of column area
 			src: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.STARTPARENTHESIS, Value: "("}},
+				Token{Options: options, Type: lexer.STARTPARENTHESIS, Value: "("},
 				&Select{
 					Options: options,
 					Elements: []Formatter{
-						Token{Options: options, Token: lexer.Token{Type: lexer.SELECT, Value: "SELECT"}},
-						Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxxx"}},
+						Token{Options: options, Type: lexer.SELECT, Value: "SELECT"},
+						Token{Options: options, Type: lexer.IDENT, Value: "xxxxxx"},
 					},
 					IndentLevel: 0,
 				},
 				&From{
 					Options: options,
 					Elements: []Formatter{
-						Token{Options: options, Token: lexer.Token{Type: lexer.FROM, Value: "FROM"}},
-						Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxxx"}},
+						Token{Options: options, Type: lexer.FROM, Value: "FROM"},
+						Token{Options: options, Type: lexer.IDENT, Value: "xxxxxx"},
 					},
 					IndentLevel: 0,
 				},
-				Token{Options: options, Token: lexer.Token{Type: lexer.ENDPARENTHESIS, Value: ")"}},
+				Token{Options: options, Type: lexer.ENDPARENTHESIS, Value: ")"},
 			},
 			want: " (\n  SELECT\n    xxxxxx\n  FROM xxxxxx\n)",
 		},

@@ -155,15 +155,15 @@ func TestSqliteDecimalType(t *testing.T) {
 func TestSqliteUnknownType(t *testing.T) {
 	m := &sqliteMapper{}
 	got := m.GoType(col("unknown_custom_type", true), noEnums, Options{})
-	if got != "interface{}" {
-		t.Errorf("unknown = %q, want interface{}", got)
+	if got != "any" {
+		t.Errorf("unknown = %q, want any", got)
 	}
 }
 
 func TestSqliteAnyType(t *testing.T) {
 	m := &sqliteMapper{}
 	got := m.GoType(col("any", true), noEnums, Options{})
-	if got != "interface{}" {
-		t.Errorf("any = %q, want interface{}", got)
+	if got != "any" {
+		t.Errorf("any = %q, want any", got)
 	}
 }

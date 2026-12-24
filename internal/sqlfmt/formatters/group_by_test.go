@@ -18,9 +18,9 @@ func TestFormatGroupBy(t *testing.T) {
 		{
 			name: "normal case",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.GROUP, Value: "GROUP"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.BY, Value: "BY"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxxxxx"}},
+				Token{Options: options, Type: lexer.GROUP, Value: "GROUP"},
+				Token{Options: options, Type: lexer.BY, Value: "BY"},
+				Token{Options: options, Type: lexer.IDENT, Value: "xxxxxx"},
 			},
 			want: "\nGROUP BY xxxxxx",
 		},

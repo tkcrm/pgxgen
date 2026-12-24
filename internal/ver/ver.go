@@ -2,7 +2,7 @@ package ver
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,7 +26,7 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 	// Get information about the latest release
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
-		return fmt.Errorf("client: could not create request: %v", err)
+		return fmt.Errorf("client: could not create request: %w", err)
 	}
 
 	client := &http.Client{
@@ -39,19 +39,12 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 	}
 	defer func() { _ = githubResp.Body.Close() }()
 
-	body, err := io.ReadAll(githubResp.Body)
+	latestRelease, err := readRelease(githubResp.Body)
 	if err != nil {
-		return fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	var latestRelease GithubLatestRelesaseResponse
-	if err := json.Unmarshal(body, &latestRelease); err != nil {
-		return fmt.Errorf("failed to unmarshal response body: %w", err)
+		return fmt.Errorf("decode latest release: %w", err)
 	}
 
 	l.Infof("Latest release: %s (published at %s, %d assets)", latestRelease.TagName, latestRelease.PublishedAt.Format(time.RFC3339), len(latestRelease.Assets))
-
-	isLatest := true
 
 	// Compare versions using semver
 	if !semver.IsValid(currentVersion) || !semver.IsValid(latestRelease.TagName) {
@@ -65,12 +58,7 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 		return nil
 	}
 
-	if cmpResult < 0 {
-		isLatest = false
-	}
-
-	// If version is not up to date, perform update
-	if isLatest {
+	if cmpResult == 0 {
 		l.Info("Current version matches latest release, no update needed")
 		return nil
 	}
@@ -177,4 +165,10 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 	l.Infof("Update complete: %s -> %s", currentVersion, latestRelease.TagName)
 
 	return nil
+}
+
+func readRelease(r io.Reader) (GithubLatestRelesaseResponse, error) {
+	var release GithubLatestRelesaseResponse
+	err := json.UnmarshalRead(r, &release, json.MatchCaseInsensitiveNames(true))
+	return release, err
 }

@@ -1,6 +1,9 @@
 package config
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+)
 
 // V2Config is the root configuration for pgxgen v2.
 type V2Config struct {
@@ -54,10 +57,7 @@ type CustomTagConfig struct {
 
 // GetOutputFileName returns the output file name, defaulting to "models.go".
 func (c *ModelsConfig) GetOutputFileName() string {
-	if c.OutputFileName != "" {
-		return c.OutputFileName
-	}
-	return "models.go"
+	return cmp.Or(c.OutputFileName, "models.go")
 }
 
 // SqlcConfig defines sqlc auto-generation settings.
@@ -193,10 +193,7 @@ type OrderConfig struct {
 
 // GetDirection returns the direction, defaulting to DESC.
 func (o *OrderConfig) GetDirection() string {
-	if o.Direction != "" {
-		return o.Direction
-	}
-	return "DESC"
+	return cmp.Or(o.Direction, "DESC")
 }
 
 // SoftDeleteConfig enables soft delete for a table.
@@ -281,11 +278,8 @@ func (p TableKeyParts) GoName() string {
 // ParseTableKey splits a pgxgen.yaml table map key into schema and table parts.
 // Supports "schema.table" (dot-separated) and plain "table" formats.
 func ParseTableKey(key string) TableKeyParts {
-	if idx := strings.LastIndex(key, "."); idx != -1 {
-		return TableKeyParts{
-			Schema: key[:idx],
-			Table:  key[idx+1:],
-		}
+	if schema, table, ok := strings.CutLast(key, "."); ok {
+		return TableKeyParts{Schema: schema, Table: table}
 	}
 	return TableKeyParts{Table: key}
 }

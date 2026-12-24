@@ -105,18 +105,15 @@ func (m *mysqlMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts Op
 		return "json.RawMessage"
 
 	case "any":
-		return "interface{}"
+		return "any"
 
 	default:
 		// Check for enum types
 		for _, enum := range enums {
 			if strings.EqualFold(enum.Name, columnType) {
-				if notNull {
-					return structName(enum.Name)
-				}
-				return "Null" + structName(enum.Name)
+				return opts.enumType(enum, notNull)
 			}
 		}
-		return "interface{}"
+		return "any"
 	}
 }

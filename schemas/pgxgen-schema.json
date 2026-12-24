@@ -102,11 +102,11 @@
         },
         "package_path": {
           "type": "string",
-          "description": "Full Go import path of the models package (e.g. `github.com/your-org/project/internal/models`). Used by sqlc overrides and by other generated code that needs to import these models."
+          "description": "Full Go import path of the models package (e.g. `github.com/your-org/project/internal/models`). If omitted, pgxgen infers it from the nearest go.mod for the models directory."
         },
         "custom_types": {
           "type": "array",
-          "description": "Names of types defined manually in the models package. The generator skips emitting these names so your hand-written definitions are preserved.",
+          "description": "Names of types defined manually in the models package. Use these names in go_type overrides to import the types from the shared models package.",
           "items": { "type": "string" }
         },
         "skip_tables": {

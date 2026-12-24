@@ -18,10 +18,10 @@ func TestFormatLock(t *testing.T) {
 		{
 			name: "normalcase",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.LOCK, Value: "LOCK"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "table"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IN, Value: "IN"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "xxx"}},
+				Token{Options: options, Type: lexer.LOCK, Value: "LOCK"},
+				Token{Options: options, Type: lexer.IDENT, Value: "table"},
+				Token{Options: options, Type: lexer.IN, Value: "IN"},
+				Token{Options: options, Type: lexer.IDENT, Value: "xxx"},
 			},
 			want: "\nLOCK table\nIN xxx",
 		},

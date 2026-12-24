@@ -950,16 +950,11 @@ func peekComparator(r *bufio.Reader) (string, error) {
 			break
 		}
 
-		// Convert to string and get last character to analyze
-		s := string(b)
-		ch := s[len(s)-1]
-
-		// Check if character is plausible comparator
-		if strings.Contains("~*!=<>", string(ch)) {
-			sequence.WriteString(string(ch))
-		} else {
+		ch := b[len(b)-1]
+		if strings.IndexByte("~*!=<>", ch) < 0 {
 			break
 		}
+		sequence.WriteByte(ch)
 
 		// Increment bytes to read
 		steps++

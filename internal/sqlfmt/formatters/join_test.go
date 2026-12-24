@@ -18,14 +18,14 @@ func TestFormatJoin(t *testing.T) {
 		{
 			name: "normalcase",
 			tokenSource: []Formatter{
-				Token{Options: options, Token: lexer.Token{Type: lexer.LEFT, Value: "LEFT"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.OUTER, Value: "OUTER"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.JOIN, Value: "JOIN"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "sometable"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.ON, Value: "ON"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "status1"}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "="}},
-				Token{Options: options, Token: lexer.Token{Type: lexer.IDENT, Value: "status2"}},
+				Token{Options: options, Type: lexer.LEFT, Value: "LEFT"},
+				Token{Options: options, Type: lexer.OUTER, Value: "OUTER"},
+				Token{Options: options, Type: lexer.JOIN, Value: "JOIN"},
+				Token{Options: options, Type: lexer.IDENT, Value: "sometable"},
+				Token{Options: options, Type: lexer.ON, Value: "ON"},
+				Token{Options: options, Type: lexer.IDENT, Value: "status1"},
+				Token{Options: options, Type: lexer.IDENT, Value: "="},
+				Token{Options: options, Type: lexer.IDENT, Value: "status2"},
 			},
 
 			want: "\nLEFT OUTER JOIN sometable ON status1 = status2",
