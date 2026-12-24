@@ -36,8 +36,10 @@ func TestCompositeTemplateData(t *testing.T) {
 			g := newTestGenerator(t, tc.dialect)
 			table := config.TableConfig{PrimaryColumns: []string{tc.user, "select"}, SoftDelete: &config.SoftDeleteConfig{Column: "deleted_at"}}
 			for _, method := range []string{"get", "delete", "create", "find"} {
-				data, file, err := g.buildTemplateData("roles", "roles", method, &config.MethodConfig{}, table, nil, cols)
+				prepared, err := g.buildMethods("roles", "roles", method, &config.MethodConfig{}, table, nil, cols)
 				require.NoError(t, err)
+				require.Len(t, prepared, 1)
+				data, file := prepared[0].Data, prepared[0].Template
 				require.Equal(t, []string{tc.first, tc.second}, data.PrimaryColumns)
 				switch method {
 				case "get":

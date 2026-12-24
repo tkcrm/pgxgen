@@ -395,6 +395,83 @@ pgxgen sorts `where` keys, then appends each `where_additional` expression
 in parentheses. MySQL and SQLite use `?`. For `find`, `order.direction`
 defaults to `DESC` and `limit: true` adds both limit and offset parameters.
 
+### Cursor pagination
+
+For a feed with repeated timestamps, use the row's primary key to break
+ties. This example assumes `items.id` is the primary key and `created_at`
+is declared `NOT NULL`.
+
+```yaml
+tables:
+  items:
+    crud:
+      methods:
+        find:
+          name: Page
+          where: {tenant_id: {}}
+          cursor: {columns: [created_at, id], direction: DESC}
+```
+
+The first call takes the filter and page size. The second takes the same
+filter, the last row's exact ordering values and a page size. For PostgreSQL
+with sqlc's default parameter limit, the calls look like this.
+
+```go
+rows, err := q.Page(ctx, store.PageParams{TenantID: 3, Limit: 20})
+if err != nil {
+    return err
+}
+if len(rows) > 0 {
+    last := rows[len(rows)-1]
+    rows, err = q.PageAfter(ctx, store.PageAfterParams{
+        TenantID: 3, CreatedAt: last.CreatedAt, ID: last.ID, Limit: 20,
+    })
+    if err != nil {
+        return err
+    }
+}
+```
+
+For MySQL and SQLite, pass each ordering value except the final key
+twice. Each `?` has a separate Go argument. PostgreSQL reuses a numbered
+parameter in both comparisons.
+
+```go
+rows, err = q.PageAfter(ctx, store.PageAfterParams{
+    TenantID: 3, CreatedAt: last.CreatedAt, CreatedAt_2: last.CreatedAt,
+    ID: last.ID, Limit: 20,
+})
+```
+
+The continuation condition for descending pages is
+`created_at < ? OR (created_at = ? AND id < ?)`. It is grouped with the
+same filters and soft-delete check on every page. Use a positive page size
+and stop on an empty page. Preserve timestamp precision and keep filters
+fixed between calls. Changes to ordering values between calls may move
+rows across the page boundary.
+
+For SQLite, use `INTEGER NOT NULL` epoch values or fixed-width `TEXT NOT NULL`
+in a single time zone, such as UTC `2020-01-01 00:00:00.000`. Cursor columns
+of type `DATE`, `DATETIME` and `TIMESTAMP` are rejected on SQLite. A driver
+can drop the trailing `.000` when binding a Go `time.Time`, which can repeat
+or skip rows. SQLite can also allow `NULL` in primary keys on ordinary rowid
+tables. Declare those key columns `NOT NULL` unless they alias the rowid.
+
+- The second method appends `After` to the resolved first name, for example
+  `FindItemsAfter` or `FindAfter` with `exclude_table_name: true`.
+- Use distinct, non-null column names ending in the entire declared primary
+  key in its original order. For `PRIMARY KEY (tenant_id, id)`, use
+  `[created_at, tenant_id, id]`. A configured CRUD key alone cannot prove
+  uniqueness. Repeated fields get sqlc suffixes in argument order. If
+  `tenant_id` is also a filter, MySQL and SQLite use `TenantID` for the
+  filter and `TenantID_2` and `TenantID_3` for its cursor comparisons.
+- One direction applies to every column. Use `DESC` (default) or `ASC`.
+  Cursor mode always adds `LIMIT`. Remove `order` and `limit: true` from
+  the method and any inherited defaults to avoid offset pagination.
+- For the example, index the equality filter followed by the ordering
+  columns, for example
+  `CREATE INDEX items_feed ON items (tenant_id, created_at, id)`.
+
 ## Soft delete
 
 ```yaml

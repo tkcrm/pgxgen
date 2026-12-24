@@ -219,12 +219,19 @@ type MethodConfig struct {
 	ColumnValues    map[string]string           `yaml:"column_values,omitempty"`
 	Limit           bool                        `yaml:"limit,omitempty"`
 	Order           *OrderConfig                `yaml:"order,omitempty"`
+	Cursor          *CursorConfig               `yaml:"cursor,omitempty"`
 }
 
 // WhereParamConfig defines a WHERE condition.
 type WhereParamConfig struct {
 	Value    string `yaml:"value,omitempty"`
 	Operator string `yaml:"operator,omitempty"` // default: =
+}
+
+// CursorConfig orders both pages by the same non-null columns.
+type CursorConfig struct {
+	Columns   []string `yaml:"columns"`
+	Direction string   `yaml:"direction,omitempty"`
 }
 
 // OrderConfig defines ORDER BY settings.

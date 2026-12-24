@@ -52,10 +52,11 @@ func (g *Generator) PrepareMethods(key, schema string, table config.TableConfig,
 		if err := refs.validateColumns(m); err != nil {
 			return nil, fmt.Errorf("crud.methods.%s.%w", name, err)
 		}
-		data, tmpl, err := g.buildTemplateData(parts.SQLTableName(), parts.GoName(), name, m, table, defaults, columns)
+		prepared, err := g.buildMethods(parts.SQLTableName(), parts.GoName(), name, m, table, defaults, columns)
 		if err != nil {
 			return nil, fmt.Errorf("crud.methods.%s: %w", name, err)
 		}
+		data := prepared[0].Data
 		if len(data.Columns) == 0 && (name == "update" || name == "batch_create") {
 			_, custom, err := g.customTemplate(name)
 			if err != nil {
@@ -81,10 +82,12 @@ func (g *Generator) PrepareMethods(key, schema string, table config.TableConfig,
 				return nil, fmt.Errorf("crud.methods.%s.returning: %w", name, err)
 			}
 		}
-		if err := names.Declare(data.MethodName, key+"."+name); err != nil {
-			return nil, fmt.Errorf("crud.methods.%s.name: %w", name, err)
+		for _, method := range prepared {
+			if err := names.Declare(method.Data.MethodName, key+"."+name); err != nil {
+				return nil, fmt.Errorf("crud.methods.%s.name: %w", name, err)
+			}
 		}
-		methods = append(methods, Method{Key: name, Template: tmpl, Data: data})
+		methods = append(methods, prepared...)
 	}
 	return methods, nil
 }

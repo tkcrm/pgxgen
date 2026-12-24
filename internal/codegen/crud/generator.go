@@ -60,7 +60,7 @@ type Generator struct {
 	eng         engine.Engine
 	renames     naming.Renames
 	templateDir string
-	tableSchema string
+	catalog     *catalog.Catalog
 	table       *catalog.Table
 	unquoted    map[string]bool
 }
@@ -72,14 +72,12 @@ func New(eng engine.Engine, renames naming.Renames, templateDir string) *Generat
 
 // ForTable binds the catalog schema for qualified references. SQLite preserves
 // the spelling of unquoted renames, but sqlc folds only bare names.
-func (g Generator) ForTable(table *catalog.Table) *Generator {
-	g.table = table
+func (g Generator) ForTable(cat *catalog.Catalog, table *catalog.Table) *Generator {
 	g.unquoted = nil
-	g.tableSchema = ""
+	g.catalog, g.table = cat, table
 	if table == nil {
 		return &g
 	}
-	g.tableSchema = table.Schema
 	if g.eng.Name() == "sqlite" {
 		for _, col := range table.Columns {
 			if col.SQLCName != "" && col.SQLCName != col.Name {
@@ -118,14 +116,14 @@ func (g *Generator) GenerateTable(
 			methodCfg = &config.MethodConfig{}
 		}
 
-		data, templateName, err := g.buildTemplateData(
+		prepared, err := g.buildMethods(
 			sqlTableName, goTableName, methodName, methodCfg, tableConfig, defaultCrud, columns,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("build template data for %s.%s: %w", sqlTableName, methodName, err)
 		}
 
-		methods = append(methods, Method{Key: methodName, Template: templateName, Data: data})
+		methods = append(methods, prepared...)
 	}
 	return g.RenderMethods(sqlTableName, methods, names)
 }
@@ -156,13 +154,13 @@ func (g *Generator) RenderMethods(sqlTableName string, methods []Method, names n
 	return out, nil
 }
 
-func (g *Generator) buildTemplateData(
+func (g *Generator) buildMethods(
 	sqlTableName, goTableName, methodName string,
 	methodCfg *config.MethodConfig,
 	tableConfig config.TableConfig,
 	defaultCrud *config.CrudDefaultsConfig,
 	allColumns []string,
-) (*TemplateData, string, error) {
+) ([]Method, error) {
 	id := identifiers{dialect: g.eng.Name(), columns: allColumns, unquoted: g.unquoted, table: config.ParseTableKey(sqlTableName)}
 	data := &TemplateData{
 		TableName:     id.qualified(id.tableParts()),
@@ -171,14 +169,16 @@ func (g *Generator) buildTemplateData(
 
 	keys, err := id.primaryColumns(tableConfig)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	for _, key := range keys {
 		data.PrimaryColumns = append(data.PrimaryColumns, id.quoteColumn(key))
 	}
 
 	// A bare table key can still have schema-qualified filters.
-	id.table.Schema = cmp.Or(id.table.Schema, g.tableSchema)
+	if g.table != nil {
+		id.table.Schema = cmp.Or(id.table.Schema, g.table.Schema)
+	}
 
 	// Explicit method names take precedence over generated names.
 	data.MethodName = methodCfg.Name
@@ -211,7 +211,7 @@ func (g *Generator) buildTemplateData(
 		var err error
 		skip, values, err = id.mysqlWriteOptions(skip, values)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 	}
 
@@ -221,7 +221,7 @@ func (g *Generator) buildTemplateData(
 	case "create", "update", "batch_create":
 		columns, err = g.writeColumns(id, methodName, tableConfig, defaultCrud, keys, skip, values)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 	}
 	infer, _ := tableConfig.WriteColumnOptions(defaultCrud)
@@ -235,7 +235,7 @@ func (g *Generator) buildTemplateData(
 		if methodName == "update" && (len(keys) > 0 || infer) {
 			columns = filterColumns(columns, keys)
 			if err := id.validateUpdateValues(keys, columns, values); err != nil {
-				return nil, "", err
+				return nil, err
 			}
 		}
 
@@ -244,10 +244,10 @@ func (g *Generator) buildTemplateData(
 			if infer {
 				writable, err := g.writeColumns(id, "update", tableConfig, defaultCrud, keys, nil, nil)
 				if err != nil {
-					return nil, "", err
+					return nil, err
 				}
 				if !slices.Contains(writable, id.column(tableConfig.SoftDelete.Column)) {
-					return nil, "", fmt.Errorf("soft_delete.column %q is immutable with infer_write_columns", tableConfig.SoftDelete.Column)
+					return nil, fmt.Errorf("soft_delete.column %q is immutable with infer_write_columns", tableConfig.SoftDelete.Column)
 				}
 			}
 			templateFile = "soft_delete"
@@ -261,24 +261,34 @@ func (g *Generator) buildTemplateData(
 
 	case "batch_create":
 		if err := g.eng.CheckBatchCreate(engine.SQLOnly); err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		// CopyFrom cannot execute expressions. Leave these columns to database defaults.
 		columns = filterColumns(columns, slices.Collect(maps.Keys(values)))
 
 	default:
-		return nil, "", fmt.Errorf("unknown method: %s", methodName)
+		return nil, fmt.Errorf("unknown method: %s", methodName)
 	}
 
 	params, err := g.placeholders(columns, values, where, extra, data, id)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if columns != nil {
 		data.Columns = id.buildColumns(columns, values, params.next)
 	}
 	data.WhereClause = id.buildWhereClause(predicates, where, extra, params.next)
-	if methodName == "find" && methodCfg.Limit {
+	methods := []Method{{Key: methodName, Template: templateFile, Data: data}}
+	if methodCfg.Cursor != nil {
+		if methodName != "find" {
+			return nil, errors.New("cursor is only valid on find")
+		}
+		after, err := g.cursorPage(sqlTableName, methodCfg, id, data, params)
+		if err != nil {
+			return nil, fmt.Errorf("cursor: %w", err)
+		}
+		methods = append(methods, Method{Key: methodName, Template: templateFile, Data: after})
+	} else if methodName == "find" && methodCfg.Limit {
 		data.LimitClause = fmt.Sprintf("LIMIT %s OFFSET %s", params.next(), params.next())
 	}
 
@@ -286,11 +296,11 @@ func (g *Generator) buildTemplateData(
 	missing := params.nextFree()
 	for n := range params.reserved {
 		if n > missing {
-			return nil, "", fmt.Errorf("missing parameter $%d: PostgreSQL parameters must be consecutive starting at $1", missing)
+			return nil, fmt.Errorf("missing parameter $%d: PostgreSQL parameters must be consecutive starting at $1", missing)
 		}
 	}
 
-	return data, templateFile, nil
+	return methods, nil
 }
 
 func (g *Generator) renderTemplate(name string, data *TemplateData) ([]byte, error) {

@@ -17,6 +17,7 @@ for engine in "${@:-sqlite}"; do
     echo "Testing generated clients on $engine"
     adapter=sql
     driver=database/sql
+    cursor_type=TIMESTAMP
     case "$engine" in
         postgresql)
             : "${PGXGEN_TEST_POSTGRES_DSN:?set a disposable PostgreSQL test DSN}"
@@ -35,6 +36,7 @@ for engine in "${@:-sqlite}"; do
             ;;
         sqlite)
             timestamp=DATETIME
+            cursor_type=TEXT
             generated_key=INTEGER
             ;;
         *) echo "Unsupported engine: $engine" >&2; exit 1 ;;
@@ -69,6 +71,18 @@ for engine in "${@:-sqlite}"; do
     generate "$project/roles"
 
     cp dev/integration/database.go dev/integration/testdata/{crud,write_columns,roles,"$adapter"}_test.go "$project/base/"
+    # PostgreSQL binds the same numbered parameter in both comparisons.
+    repeat_time=""
+    [[ "$engine" != postgresql ]] || repeat_time='/CreatedAt_2:/d'
+    for direction in ASC DESC; do
+        mkdir "$project/$direction"
+        sed "s/CURSOR_TYPE/$cursor_type/" dev/integration/testdata/cursor.sql > "$project/$direction/cursor.sql"
+        sed -e "s/ENGINE/$engine/g" -e "s|DRIVER|$driver|g" -e "s/DIRECTION/$direction/g" \
+            dev/integration/testdata/cursor.yaml.tmpl > "$project/$direction/pgxgen.yaml"
+        generate "$project/$direction"
+        sed -e "s/DIRECTION/$direction/g" -e "$repeat_time" \
+            dev/integration/testdata/cursor_test.go.tmpl > "$project/base/cursor_${direction}_test.go"
+    done
     go -C "$project" build -mod=readonly ./...
     PGXGEN_TEST_ENGINE="$engine" go -C "$project" test -mod=readonly -count=1 -v -timeout=1m ./base
 
@@ -77,5 +91,8 @@ for engine in "${@:-sqlite}"; do
     "$work/pgxgen" --config "$project/pgxgen.yaml" generate
     "$work/pgxgen" --config "$project/writes/pgxgen.yaml" generate
     "$work/pgxgen" --config "$project/roles/pgxgen.yaml" generate
+    for direction in ASC DESC; do
+        "$work/pgxgen" --config "$project/$direction/pgxgen.yaml" generate
+    done
     diff -ru "$project.snapshot" "$project"
 done
