@@ -67,7 +67,9 @@ func (p postgresParser) ParseSchema(files []string) (*catalog.Catalog, error) {
 			}
 			switch n := stmt.Stmt.Node.(type) {
 			case *pg.Node_CreateStmt:
-				p.handleCreateTable(cat, n.CreateStmt)
+				if err := p.handleCreateTable(cat, n.CreateStmt); err != nil {
+					return nil, fmt.Errorf("create table in %s: %w", file, err)
+				}
 			case *pg.Node_CreateEnumStmt:
 				p.handleCreateEnum(cat, n.CreateEnumStmt)
 			case *pg.Node_CommentStmt:
@@ -117,9 +119,9 @@ func (p *postgresParser) handleCreateSchema(cat *catalog.Catalog, n *pg.CreateSc
 	cat.Schemas = append(cat.Schemas, &catalog.Schema{Name: name})
 }
 
-func (p *postgresParser) handleCreateTable(cat *catalog.Catalog, n *pg.CreateStmt) {
+func (p *postgresParser) handleCreateTable(cat *catalog.Catalog, n *pg.CreateStmt) error {
 	if n == nil || n.Relation == nil {
-		return
+		return nil
 	}
 
 	schemaName := cmp.Or(n.Relation.Schemaname, cat.DefaultSchema)
@@ -130,7 +132,7 @@ func (p *postgresParser) handleCreateTable(cat *catalog.Catalog, n *pg.CreateStm
 	// Check if table already exists (IF NOT EXISTS)
 	for _, t := range schema.Tables {
 		if t.Name == tableName {
-			return
+			return nil
 		}
 	}
 
@@ -142,7 +144,9 @@ func (p *postgresParser) handleCreateTable(cat *catalog.Catalog, n *pg.CreateStm
 	for _, elt := range n.TableElts {
 		switch item := elt.Node.(type) {
 		case *pg.Node_ColumnDef:
-			p.addColumn(table, item.ColumnDef)
+			if err := p.addColumn(table, item.ColumnDef); err != nil {
+				return err
+			}
 		case *pg.Node_Constraint:
 			p.handleTableConstraint(table, item.Constraint)
 		}
@@ -150,6 +154,7 @@ func (p *postgresParser) handleCreateTable(cat *catalog.Catalog, n *pg.CreateStm
 
 	syncPostgresPrimaryKey(table)
 	schema.Tables = append(schema.Tables, table)
+	return nil
 }
 
 // A table constraint may appear before its columns or replace an old key.
@@ -164,10 +169,10 @@ func syncPostgresPrimaryKey(table *catalog.Table) {
 
 // Inline constraints need the same structured references for both CREATE
 // TABLE and ALTER TABLE ADD COLUMN as their table-level equivalents.
-func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) {
+func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) error {
 	col := p.convertColumnDef(def)
 	if col == nil {
-		return
+		return nil
 	}
 	table.Columns = append(table.Columns, col)
 	for _, node := range def.Constraints {
@@ -176,6 +181,10 @@ func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) {
 			continue
 		}
 		switch c.Contype {
+		case pg.ConstrType_CONSTR_IDENTITY:
+			if err := addPostgresIdentity(col, c); err != nil {
+				return fmt.Errorf("identity column %q.%q: %w", table.Name, col.Name, err)
+			}
 		case pg.ConstrType_CONSTR_FOREIGN:
 			if fk := p.convertForeignKey(c); fk != nil {
 				fk.Columns = []string{col.Name}
@@ -189,6 +198,7 @@ func (p *postgresParser) addColumn(table *catalog.Table, def *pg.ColumnDef) {
 			p.handleTableConstraint(table, c)
 		}
 	}
+	return nil
 }
 
 // handleTableConstraint processes a table-level constraint node.
@@ -467,7 +477,13 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 		switch c.Subtype {
 		case pg.AlterTableType_AT_AddColumn:
 			if def := c.Def.GetColumnDef(); def != nil && !slices.ContainsFunc(table.Columns, func(col *catalog.Column) bool { return col.Name == def.Colname }) {
-				p.addColumn(table, def)
+				if err := p.addColumn(table, def); err != nil {
+					return err
+				}
+			}
+		case pg.AlterTableType_AT_AddIdentity, pg.AlterTableType_AT_SetIdentity, pg.AlterTableType_AT_DropIdentity:
+			if err := alterPostgresIdentity(table, c); err != nil {
+				return fmt.Errorf("identity column %q.%q: %w", table.Name, c.Name, err)
 			}
 		case pg.AlterTableType_AT_DropColumn:
 			if err := dropPostgresColumn(cat, table, c.Name); err != nil {
@@ -488,18 +504,25 @@ func (p *postgresParser) handleAlterTable(cat *catalog.Catalog, n *pg.AlterTable
 				}
 			}
 		case pg.AlterTableType_AT_AlterColumnType:
-			if def, ok := c.Def.Node.(*pg.Node_ColumnDef); ok {
-				for _, col := range table.Columns {
-					if col.Name == def.ColumnDef.Colname {
-						if def.ColumnDef.TypeName != nil {
-							col.Type = p.sourceTypeName(def.ColumnDef.TypeName)
-							col.FullType = deparseTypeName(def.ColumnDef.TypeName)
-							col.IsArray = len(def.ColumnDef.TypeName.ArrayBounds) > 0
-							col.ArrayDims = len(def.ColumnDef.TypeName.ArrayBounds)
-						}
-						break
-					}
+			typ := c.Def.GetColumnDef().GetTypeName()
+			for _, col := range table.Columns {
+				if col.Name != c.Name || typ == nil {
+					continue
 				}
+				fullType := deparseTypeName(typ)
+				// Sequence bounds may only fit the new type after
+				// earlier SET and RESTART commands have run.
+				if id := col.Identity; id != nil {
+					if id.InitialType == "" {
+						id.InitialType = col.FullType
+					}
+					id.Changes = append(id.Changes, "TYPE "+fullType)
+				}
+				col.Type = p.sourceTypeName(typ)
+				col.FullType = fullType
+				col.IsArray = len(typ.ArrayBounds) > 0
+				col.ArrayDims = len(typ.ArrayBounds)
+				break
 			}
 		case pg.AlterTableType_AT_ColumnDefault:
 			for _, col := range table.Columns {
