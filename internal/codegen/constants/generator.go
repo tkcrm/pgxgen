@@ -97,7 +97,7 @@ func (g *Generator) AddSchema(configDir string, schema *config.SchemaConfig, cat
 type File struct {
 	Path    string
 	Content []byte
-	Schemas string
+	Schemas []string
 }
 
 // Files validates all output before the caller writes any constants.
@@ -121,7 +121,7 @@ func (g *Generator) FilesForPackages(packages map[string]string) ([]File, error)
 		if err != nil {
 			return nil, fmt.Errorf("generate constants %s for schemas [%s]: %w", group.path, schemas, err)
 		}
-		files = append(files, File{Path: group.path, Content: data, Schemas: schemas})
+		files = append(files, File{Path: group.path, Content: data, Schemas: group.schemas})
 	}
 	return files, nil
 }

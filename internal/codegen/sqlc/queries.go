@@ -30,7 +30,10 @@ func resolveQueries(configDir string, entries []sqlcSQLEntry, overlay QueryOverl
 	owners := make(map[string]string)
 	for i := range entries {
 		entry := &entries[i]
-		files, err := overlay.files(dir, entry.Queries)
+		files := entry.selected
+		if files == nil {
+			files, err = overlay.files(dir, entry.Queries)
+		}
 		if err != nil {
 			return fmt.Errorf("resolve queries for %q: %w", entry.Gen.Go.Out, err)
 		}
@@ -76,18 +79,18 @@ func resolveQueries(configDir string, entries []sqlcSQLEntry, overlay QueryOverl
 				names[constant] = origin
 			}
 		}
-		// Keep the original directory form unless expansion would pick up
-		// the same file twice (for example, queries/ and queries/*.sql).
-		if len(unique) != len(files) {
+		// Use explicit paths in the snapshot when filtering stale files
+		// or deduplicating overlapping directories and globs.
+		if entry.selected != nil || len(unique) != len(files) {
 			entry.Queries = unique
 		}
 	}
 	return nil
 }
 
-// Match sqlc's non-recursive discovery and case-sensitive exclusions.
-func queryFiles(dir string, paths queryPaths) ([]string, error) {
-	return QueryOverlay(nil).files(dir, paths)
+// QueryFiles applies sqlc's non-recursive discovery and case-sensitive exclusions.
+func QueryFiles(dir, source string) ([]string, error) {
+	return QueryOverlay(nil).files(dir, queryPaths{source})
 }
 
 // QueryOverlay maps resolved output paths to the SQL rendered in this run.
@@ -103,7 +106,7 @@ func (overlay QueryOverlay) files(dir string, paths queryPaths) ([]string, error
 	for _, source := range paths {
 		start := len(files)
 		pattern := resolveDir(dir, source)
-		planned, err := overlay.match(pattern)
+		planned, err := overlay.match(pattern, true)
 		if err != nil {
 			return nil, err
 		}
@@ -200,7 +203,7 @@ func (p queryPattern) matches(path, logical string) (bool, error) {
 
 // Existing files retain their spelling, including symlinks, and read
 // their new contents through the resolved key in resolveQueries.
-func (overlay QueryOverlay) match(pattern string) ([]string, error) {
+func (overlay QueryOverlay) match(pattern string, missingOnly bool) ([]string, error) {
 	if len(overlay) == 0 {
 		return nil, nil
 	}
@@ -224,6 +227,10 @@ func (overlay QueryOverlay) match(pattern string) ([]string, error) {
 			}
 			if !ok {
 				continue
+			}
+			if !missingOnly {
+				found = append(found, path)
+				break
 			}
 			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 				if p.physical == filepath.Dir(path) {
@@ -310,4 +317,56 @@ func UsesCopyFrom(sql, engine string) bool {
 		}
 	}
 	return false
+}
+
+// PreviewOutputs estimates the filenames sqlc will emit from the query
+// annotations, without executing the compiler or creating a workspace.
+func (p *PreparedConfig) PreviewOutputs(configDir string, queries QueryOverlay) ([]string, error) {
+	outputs := p.Outputs(configDir)
+	var paths []string
+	for i, entry := range p.cfg.SQL {
+		out := outputs[i]
+		helpers := map[string]bool{"batch.go": false, "copyfrom.go": false}
+		dialect := lexer.Dialect(entry.Engine)
+		for _, file := range entry.selected {
+			dest, err := outputpath.Resolve("", file)
+			if err != nil {
+				return nil, err
+			}
+			q, ok := queries[dest]
+			if !ok {
+				q.Content, err = os.ReadFile(file)
+				if err != nil {
+					return nil, err
+				}
+			}
+			stmts, err := lexer.Statements(string(q.Content), dialect)
+			if err != nil {
+				return nil, fmt.Errorf("preview %q: %w", file, err)
+			}
+			emitted := false
+			for _, stmt := range stmts {
+				name, cmd := annotation(stmt, dialect)
+				if name == "" {
+					continue
+				}
+				emitted = true
+				switch cmd {
+				case ":copyfrom":
+					helpers["copyfrom.go"] = true
+				case ":batchexec", ":batchone", ":batchmany":
+					helpers["batch.go"] = true
+				}
+			}
+			if emitted {
+				paths = append(paths, filepath.Join(out.Dir, filepath.Base(file)+".go"))
+			}
+		}
+		for _, name := range out.Files {
+			if used, optional := helpers[name]; !optional || used {
+				paths = append(paths, filepath.Join(out.Dir, name))
+			}
+		}
+	}
+	return paths, nil
 }

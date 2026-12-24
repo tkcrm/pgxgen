@@ -38,10 +38,11 @@ func (paths queryPaths) MarshalYAML() (any, error) {
 }
 
 type sqlcSQLEntry struct {
-	Schema  string     `yaml:"schema"`
-	Queries queryPaths `yaml:"queries"`
-	Engine  string     `yaml:"engine"`
-	Gen     sqlcGen    `yaml:"gen"`
+	selected []string   // explicit input files after removing obsolete generated SQL
+	Schema   string     `yaml:"schema"`
+	Queries  queryPaths `yaml:"queries"`
+	Engine   string     `yaml:"engine"`
+	Gen      sqlcGen    `yaml:"gen"`
 }
 
 type sqlcGen struct {

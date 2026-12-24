@@ -56,11 +56,21 @@ func PrepareResult(path string, content []byte) GenerationResult {
 		return result
 	}
 	result.original = info
-	result.Action = ActionUpdate
-	if bytes.Equal(result.Existing, content) {
-		result.Action = ActionUnchanged
-	}
+	result.setContent(content)
 	return result
+}
+
+// Reuse the original snapshot when finalizing staged content.
+func (r *GenerationResult) setContent(content []byte) {
+	r.Content = content
+	if r.original == nil {
+		r.Action = ActionCreate
+		return
+	}
+	r.Action = ActionUpdate
+	if bytes.Equal(r.Existing, content) {
+		r.Action = ActionUnchanged
+	}
 }
 
 func printDiff(r GenerationResult) {

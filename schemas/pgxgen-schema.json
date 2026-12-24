@@ -381,7 +381,7 @@
           "properties": {
             "auto_clean": {
               "type": "boolean",
-              "description": "Reserved setting. Generation currently leaves stale SQL files in place."
+              "description": "Track generated SQL and Go files and remove obsolete unchanged outputs on later successful runs. Defaults to false. Preview with pgxgen generate --dry-run."
             },
             "exclude_table_name": {
               "type": "boolean",

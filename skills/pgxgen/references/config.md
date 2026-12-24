@@ -222,6 +222,69 @@ Place overrides at `<crud_dir>/<engine>/<method>.sql.tmpl`. For example,
 Missing files fall back to embedded templates. Use `{{ .ReadWhere }}` in read
 templates to include the soft-delete condition.
 
-The loader accepts `defaults.crud.auto_clean` and `templates.models_dir`, but
-neither currently changes generation. Review stale SQL files manually after
-removing a table. Model generation renders Go directly.
+Model generation renders Go directly. The loader accepts `templates.models_dir`
+but this setting currently has no effect.
+
+## Clean obsolete generated files
+
+Cleanup is off by default. In earlier versions `defaults.crud.auto_clean`
+had no effect. To try it, set the flag on the schema and run
+`pgxgen generate --dry-run` before a real generation or starting watch mode.
+
+```yaml
+defaults:
+  crud:
+    auto_clean: true
+```
+
+1. Keep the current tables, methods and output paths. Back up the project.
+   On an existing project, use version control and generator comments to
+   identify this config's previous SQL and Go outputs. Move only those
+   files to a safe location outside the project. Leave handwritten files
+   in place. Review stale SQL individually because sqlc still reads any
+   remaining queries in its input directories.
+2. Run `pgxgen generate --dry-run`. With cleanup enabled, an existing
+   output needs an ownership record even if its contents match exactly.
+   An untracked file may belong to another project. Resolve any conflicts
+   before continuing. If ownership is unclear, leave cleanup off.
+3. Run `pgxgen generate` once to establish ownership. The first successful
+   run adds a comment at the end of generated SQL and records the actual
+   outputs in `.pgxgen/outputs-<config-id>.json` beside the config.
+   This run deletes nothing. Compare the results with your backup.
+4. Change methods, tables or output directories. Run
+   `pgxgen generate --dry-run` again. Lines starting with `---` identify
+   planned deletions. The preview uses query annotations to predict sqlc
+   filenames. Only a full run compiles the queries.
+5. Run `pgxgen generate` to apply the changes. pgxgen excludes obsolete SQL
+   from compilation, rebuilds packages with remaining handwritten queries
+   and skips empty packages. It removes unchanged, tracked SQL and Go files
+   that the selected stages no longer produce, including sqlc helpers,
+   models and constants. A partial command such as `generate crud` only
+   updates that stage. Follow it with full generation to refresh Go callers.
+
+Keep the manifest with the matching generated files. It records relative
+paths, schema owners, stages and SHA-256 hashes. It also remembers retired
+SQL paths so the next run can accept a formerly managed empty source.
+A handwritten replacement at a retired path is an ordinary input. The
+manifest is published last, with the same rollback protection as outputs.
+Do not edit it by hand. Losing it or renaming the config starts a new
+history. Resolve any overlapping ownership with the old config first.
+pgxgen checks for other ownership manifests under `.pgxgen/` in the
+parent directories of each output. A missing output remains reserved
+until its old config retires it. To transfer ownership, remove that output
+from the old config and regenerate it before running the new one.
+Before removing SQL, `generate crud` checks adjacent SQL files and configured
+query sources for links to that output. It skips missing sources and does
+not search the rest of the project.
+
+Use distinct schema names and keep tracked outputs under the config
+directory, outside hidden directories and away from symlinks. Shared
+constants require every contributing schema to opt in. Removing an entire
+schema or disabling cleanup retains its files and history. To clean up
+before retiring a schema, remove its tables, custom queries and models and
+generate once while the schema still has cleanup enabled. Diagnostic sqlc
+snapshots remain separate.
+
+A modified tracked file, malformed manifest or ownership conflict stops the
+run. Save local edits elsewhere and restore the matching generated files
+and manifest from version control before retrying.
