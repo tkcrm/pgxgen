@@ -32,23 +32,14 @@ func TestBuildSqlcConfig_SameNamedTablesInDifferentSchemas(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cfg.SQL, 2)
 
-	// Find entries by queries path (sorted alphabetically: "orders" before "shop.orders")
-	var publicEntry, shopEntry sqlcSQLEntry
-	for _, entry := range cfg.SQL {
-		if entry.Queries == "../sql/queries/orders" {
-			publicEntry = entry
-		}
-		if entry.Queries == "../sql/queries/shop_orders" {
-			shopEntry = entry
-		}
-	}
+	publicEntry, shopEntry := cfg.SQL[0], cfg.SQL[1]
 
 	// Public schema table — bare name directories
-	assert.Equal(t, "../sql/queries/orders", publicEntry.Queries)
+	assert.Equal(t, queryPaths{"../sql/queries/orders"}, publicEntry.Queries)
 	assert.Equal(t, "../internal/store/repos/orders", publicEntry.Gen.Go.Out)
 
 	// Shop schema table — schema-prefixed directories
-	assert.Equal(t, "../sql/queries/shop_orders", shopEntry.Queries)
+	assert.Equal(t, queryPaths{"../sql/queries/shop_orders"}, shopEntry.Queries)
 	assert.Equal(t, "../internal/store/repos/shop_orders", shopEntry.Gen.Go.Out)
 
 	// Both use the same schema dir
@@ -76,7 +67,7 @@ func TestBuildSqlcConfig_PlainTableUnchanged(t *testing.T) {
 	require.Len(t, cfg.SQL, 1)
 
 	entry := cfg.SQL[0]
-	assert.Equal(t, "../sql/queries/users", entry.Queries)
+	assert.Equal(t, queryPaths{"../sql/queries/users"}, entry.Queries)
 	assert.Equal(t, "../internal/store/repos/users", entry.Gen.Go.Out)
 }
 
@@ -164,4 +155,83 @@ func TestQueryGoType(t *testing.T) {
 			assert.Equal(t, tt.value, queryGoType(tt.value, nil, ""))
 		})
 	}
+}
+
+func TestConflictingSQLCPackages(t *testing.T) {
+	withLimit := func(n int) config.TableConfig {
+		return config.TableConfig{Sqlc: &config.TableSqlcConfig{QueryParameterLimit: new(n)}}
+	}
+	for _, tc := range []struct {
+		name          string
+		first, second config.TableConfig
+		want          []string
+	}{
+		{"different limits", withLimit(2), withLimit(3), []string{"query_parameter_limit", "store", "queries/a", "queries/b"}},
+		{"implicit limit", config.TableConfig{}, withLimit(0), []string{"query_parameter_limit", "store"}},
+		{"same source with different limits", config.TableConfig{QueriesDir: "queries"}, config.TableConfig{QueriesDir: "queries/.", Sqlc: &config.TableSqlcConfig{QueryParameterLimit: new(2)}}, []string{"query_parameter_limit", "store"}},
+		{"same source with two destinations", config.TableConfig{QueriesDir: "queries"}, config.TableConfig{QueriesDir: "other/../queries", OutputDir: "otherstore"}, []string{"queries", "store", "otherstore"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			schema := &config.SchemaConfig{
+				Defaults: &config.DefaultsConfig{QueriesDirPrefix: "queries", OutputDir: "store"},
+				Tables:   map[string]config.TableConfig{"a": tc.first, "b": tc.second},
+			}
+			_, err := buildSQLCConfig(t.TempDir(), schema)
+			require.ErrorContains(t, err, `"a"`)
+			require.ErrorContains(t, err, `"b"`)
+			for _, part := range tc.want {
+				require.ErrorContains(t, err, filepath.FromSlash(part))
+			}
+		})
+	}
+}
+
+func TestSharedPackageNormalizedSources(t *testing.T) {
+	root := t.TempDir()
+	schema := &config.SchemaConfig{
+		Defaults: &config.DefaultsConfig{QueriesDirPrefix: "queries", OutputDir: "store"},
+		Tables: map[string]config.TableConfig{
+			"a": {},
+			"b": {QueriesDir: filepath.Join(root, "queries", "a"), OutputDir: "out/../store", Sqlc: &config.TableSqlcConfig{QueryParameterLimit: new(1)}},
+			"c": {QueriesDir: "queries/./c", OutputDir: filepath.Join(root, "store")},
+			"d": {OutputDir: "other", Sqlc: &config.TableSqlcConfig{QueryParameterLimit: new(0)}},
+		},
+	}
+	cfg, err := buildSQLCConfig(root, schema)
+	require.NoError(t, err)
+	require.Len(t, cfg.SQL, 2)
+	require.Equal(t, queryPaths{"../queries/a", "../queries/c"}, cfg.SQL[0].Queries)
+	require.Equal(t, new(1), cfg.SQL[0].Gen.Go.QueryParameterLimit)
+	require.Equal(t, queryPaths{"../queries/d"}, cfg.SQL[1].Queries)
+	require.Equal(t, new(0), cfg.SQL[1].Gen.Go.QueryParameterLimit)
+}
+
+func TestSymlinkedOutput(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "existing"), 0o755))
+	if err := os.Symlink("existing", filepath.Join(root, "alias")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	schema := &config.SchemaConfig{
+		Tables: map[string]config.TableConfig{
+			"a": {QueriesDir: "qa", OutputDir: "existing/store"},
+			"b": {QueriesDir: "qb", OutputDir: "alias/store"},
+		},
+	}
+	check := func(t *testing.T) {
+		cfg, err := buildSQLCConfig(root, schema)
+		require.NoError(t, err)
+		require.Len(t, cfg.SQL, 1)
+		require.Equal(t, queryPaths{"../qa", "../qb"}, cfg.SQL[0].Queries)
+		require.Equal(t, "../existing/store", cfg.SQL[0].Gen.Go.Out)
+	}
+	t.Run("missing leaf", check)
+	require.NoDirExists(t, filepath.Join(root, "existing", "store"))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "existing", "store"), 0o755))
+	t.Run("existing leaf", check)
+
+	schema.Models = &config.ModelsConfig{OutputDir: "alias/store", PackagePath: "example.org/shop/store"}
+	_, err := buildSQLCConfig(root, schema)
+	require.ErrorContains(t, err, "models.output_dir")
 }

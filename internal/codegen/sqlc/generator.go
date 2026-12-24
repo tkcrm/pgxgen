@@ -37,8 +37,12 @@ func (g *Generator) Run(schema *config.SchemaConfig) error {
 		return nil
 	}
 
-	// Ensure .pgxgen dir exists
 	pgxgenDir := filepath.Join(g.configDir, ".pgxgen")
+	if err := prepareQueries(pgxgenDir, cfg.SQL); err != nil {
+		return err
+	}
+
+	// Ensure .pgxgen dir exists
 	if err := os.MkdirAll(pgxgenDir, 0o755); err != nil {
 		return fmt.Errorf("create .pgxgen dir: %w", err)
 	}

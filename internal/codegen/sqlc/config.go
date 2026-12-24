@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
 )
 
@@ -25,11 +26,22 @@ type sqlcGoOverrides struct {
 	Overrides []any             `yaml:"overrides,omitempty"`
 }
 
+// sqlc accepts a single path or a list. Keep the scalar form for existing
+// one-directory configurations, including keep_generated_config output.
+type queryPaths []string
+
+func (paths queryPaths) MarshalYAML() (any, error) {
+	if len(paths) == 1 {
+		return paths[0], nil
+	}
+	return []string(paths), nil
+}
+
 type sqlcSQLEntry struct {
-	Schema  string  `yaml:"schema"`
-	Queries string  `yaml:"queries"`
-	Engine  string  `yaml:"engine"`
-	Gen     sqlcGen `yaml:"gen"`
+	Schema  string     `yaml:"schema"`
+	Queries queryPaths `yaml:"queries"`
+	Engine  string     `yaml:"engine"`
+	Gen     sqlcGen    `yaml:"gen"`
 }
 
 type sqlcGen struct {
@@ -61,17 +73,17 @@ type sqlcGenGo struct {
 // All paths are prefixed with "../" because the generated sqlc.yaml lives in
 // .pgxgen/sqlc.yaml (one level deeper than the project root).
 func buildSQLCConfig(configDir string, schema *config.SchemaConfig) (*sqlcConfig, error) {
-	cfg := &sqlcConfig{
-		Version: "2",
-		SQL:     buildEntries(schema),
-	}
-
-	if len(cfg.SQL) == 0 {
-		return cfg, nil
-	}
 	dir, err := filepath.Abs(configDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve config directory: %w", err)
+	}
+	entries, err := buildEntries(dir, schema)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &sqlcConfig{Version: "2", SQL: entries}
+	if len(cfg.SQL) == 0 {
+		return cfg, nil
 	}
 	var modelsImport string
 	if schema.Models != nil {
@@ -90,9 +102,6 @@ func buildSQLCConfig(configDir string, schema *config.SchemaConfig) (*sqlcConfig
 			}
 		}
 		if schema.Models != nil {
-			if filepath.Join(dir, ".pgxgen", opts.Out) == resolveDir(dir, schema.Models.OutputDir) {
-				return nil, fmt.Errorf("models.output_dir %q must differ from the sqlc output directory", schema.Models.OutputDir)
-			}
 			opts.OutputModelsImport = modelsImport
 			opts.OutputModelsEmit = new(false)
 		}
@@ -144,8 +153,17 @@ func buildSQLCConfig(configDir string, schema *config.SchemaConfig) (*sqlcConfig
 	return cfg, nil
 }
 
-func buildEntries(schema *config.SchemaConfig) []sqlcSQLEntry {
+func buildEntries(dir string, schema *config.SchemaConfig) ([]sqlcSQLEntry, error) {
+	// Each output package must have a single sqlc invocation, and each query
+	// directory must belong to just one package.
+	type source struct {
+		table string
+		index int
+	}
+	outputs := make(map[string]source)
+	queries := make(map[string]source)
 	var entries []sqlcSQLEntry
+	var modelsDir string
 	defaults := getDefaults(schema)
 
 	// Sort table names for deterministic output
@@ -168,9 +186,51 @@ func buildEntries(schema *config.SchemaConfig) []sqlcSQLEntry {
 			continue
 		}
 
+		limit := defaults.QueryParameterLimit
+		if tableConfig.Sqlc != nil && tableConfig.Sqlc.QueryParameterLimit != nil {
+			limit = tableConfig.Sqlc.QueryParameterLimit
+		}
+		out, err := outputpath.Resolve(dir, outputDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve output_dir %q for table %q: %w", outputDir, tableName, err)
+		}
+		if schema.Models != nil && modelsDir == "" {
+			modelsDir, err = outputpath.Resolve(dir, schema.Models.OutputDir)
+			if err != nil {
+				return nil, fmt.Errorf("resolve models.output_dir %q: %w", schema.Models.OutputDir, err)
+			}
+		}
+		if out == modelsDir {
+			return nil, fmt.Errorf("models.output_dir %q must differ from sqlc output_dir %q for table %q", schema.Models.OutputDir, outputDir, tableName)
+		}
+		input := resolveDir(dir, queriesDir)
+		owner, grouped := outputs[out]
+		if previous, ok := queries[input]; ok && (!grouped || previous.index != owner.index) {
+			return nil, fmt.Errorf("queries_dir %q has conflicting destinations: table %q uses %q, table %q uses %q",
+				queriesDir, previous.table, entries[previous.index].Gen.Go.Out, tableName, relFromPgxgenDir(outputDir))
+		}
+		if grouped {
+			entry := &entries[owner.index]
+			old := entry.Gen.Go.QueryParameterLimit
+			if parameterLimit(old) != parameterLimit(limit) {
+				return nil, fmt.Errorf("conflicting query_parameter_limit for %q: table %q (%s) uses %d, table %q (%s) uses %d",
+					outputDir, owner.table, entry.Queries[0], parameterLimit(old), tableName, relFromPgxgenDir(queriesDir), parameterLimit(limit))
+			}
+			if old == nil {
+				entry.Gen.Go.QueryParameterLimit = limit
+			}
+			if _, seen := queries[input]; !seen {
+				entry.Queries = append(entry.Queries, relFromPgxgenDir(queriesDir))
+				queries[input] = source{tableName, owner.index}
+			}
+			continue
+		}
+
+		outputs[out] = source{tableName, len(entries)}
+		queries[input] = outputs[out]
 		entry := sqlcSQLEntry{
 			Schema:  relFromPgxgenDir(schema.SchemaDir),
-			Queries: relFromPgxgenDir(queriesDir),
+			Queries: queryPaths{relFromPgxgenDir(queriesDir)},
 			Engine:  schema.Engine,
 			Gen: sqlcGen{
 				Go: sqlcGenGo{
@@ -187,23 +247,23 @@ func buildEntries(schema *config.SchemaConfig) []sqlcSQLEntry {
 					EmitExportedQueries:      defaults.EmitExportedQueries,
 					EmitExactTableNames:      defaults.EmitExactTableNames,
 					EmitParamsStructPointers: defaults.EmitParamsStructPointers,
-					QueryParameterLimit:      defaults.QueryParameterLimit,
+					QueryParameterLimit:      limit,
 					JsonTagsCaseStyle:        defaults.JsonTagsCaseStyle,
 				},
 			},
 		}
 
-		// Apply per-table sqlc overrides
-		if tableConfig.Sqlc != nil {
-			if tableConfig.Sqlc.QueryParameterLimit != nil {
-				entry.Gen.Go.QueryParameterLimit = tableConfig.Sqlc.QueryParameterLimit
-			}
-		}
-
 		entries = append(entries, entry)
 	}
+	return entries, nil
+}
 
-	return entries
+// sqlc defaults to one positional argument before introducing a params struct.
+func parameterLimit(limit *int) int {
+	if limit == nil {
+		return 1
+	}
+	return *limit
 }
 
 func getDefaults(schema *config.SchemaConfig) config.SqlcDefaultsConfig {
