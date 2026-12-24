@@ -222,8 +222,18 @@ Place overrides at `<crud_dir>/<engine>/<method>.sql.tmpl`. For example,
 Missing files fall back to embedded templates. Use `{{ .ReadWhere }}` in read
 templates to include the soft-delete condition.
 
-Model generation renders Go directly. The loader accepts `templates.models_dir`
-but this setting currently has no effect.
+### Removing `templates.models_dir` from v2 files
+
+Starting with v0.6.0, strict loading rejects `templates.models_dir` even if
+the value is empty. Delete that key and keep `templates.crud_dir` if you use
+custom SQL templates. If the section is now empty, remove `templates` too.
+Keep `version: "2"` and run `pgxgen validate`. The `migrate` command is for v1.
+
+pgxgen has always generated Go models directly without reading this directory.
+Removing the option leaves model output unchanged. To customize models,
+set `models.output_dir` and `models.package_name` under the schema, use
+`sqlc.overrides.rename` for Go names, `models.type_overrides` for types and
+`models.custom_tags` for additional struct tags.
 
 ## Clean obsolete generated files
 

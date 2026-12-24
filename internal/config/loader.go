@@ -160,6 +160,9 @@ func optionType(typ reflect.Type, key string) (reflect.Type, string) {
 	if typ.Kind() == reflect.Map {
 		return typ.Elem(), ""
 	}
+	if typ == reflect.TypeFor[TemplatesConfig]() && key == "models_dir" {
+		return nil, " (remove templates.models_dir, which never affected generated Go models. Set models.output_dir to choose their destination)"
+	}
 	var hint string
 	for field := range typ.Fields() {
 		name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")

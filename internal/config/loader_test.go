@@ -130,3 +130,17 @@ func TestLoadV2ConfigMalformed(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadV2ConfigRetiredTemplates(t *testing.T) {
+	for _, body := range []string{
+		"templates: {models_dir: old}",
+		"templates: {crud_dir: sql, 'models_dir': null}",
+		"schemas: [{sqlc: {overrides: {rename: &opts {models_dir: Name}}}}]\ntemplates: {<<: *opts}",
+	} {
+		cfg, err := loadConfig(t, "version: 2\n"+body)
+		require.Nil(t, cfg)
+		var typeErr *yaml.TypeError
+		require.ErrorAs(t, err, &typeErr)
+		require.ErrorContains(t, err, "remove templates.models_dir")
+	}
+}
