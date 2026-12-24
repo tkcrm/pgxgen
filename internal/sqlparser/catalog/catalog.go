@@ -58,7 +58,19 @@ type Column struct {
 	Default      string // raw SQL expression, e.g. "uuid_generate_v4()", "CURRENT_TIMESTAMP"
 	IsPrimary    bool
 
-	AutoIncrement bool // Explicit AUTOINCREMENT, separate from implicit rowid assignment.
+	AutoIncrement bool      // Explicit AUTOINCREMENT, separate from implicit rowid assignment.
+	Identity      *Identity // PostgreSQL generated identity, distinct from an ordinary default.
+}
+
+// Identity describes the current generation mode and its backing sequence.
+// Keep TYPE, SET and RESTART clauses in migration order. SET START changes the
+// next restart value, not the sequence's current value.
+type Identity struct {
+	Always       bool
+	InitialType  string // Type when the identity was added, before any ALTER TYPE.
+	SequenceName []string
+	Options      []string
+	Changes      []string
 }
 
 // PrimaryKey represents a PRIMARY KEY constraint.

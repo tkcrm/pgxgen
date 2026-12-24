@@ -42,6 +42,7 @@ func (g postgresGenerator) Generate(cat *catalog.Catalog) (string, error) {
 				t.ForeignKeys = nil
 			}
 			g.writeTable(&buf, &t)
+			g.writeIdentityChanges(&buf, &t)
 			g.writeIndexes(&buf, &t)
 			g.writeComments(&buf, &t)
 		}
@@ -166,13 +167,18 @@ func (g *postgresGenerator) columnLine(col *catalog.Column, table *catalog.Table
 
 	// Type with array dimensions — prefer FullType (includes length/precision)
 	typeName := cmp.Or(col.FullType, col.Type)
+	if col.Identity != nil && col.Identity.InitialType != "" {
+		typeName = col.Identity.InitialType
+	}
 	// FullType is deparsed SQL and already carries any array bounds.
 	if col.IsArray && !strings.HasSuffix(typeName, "]") {
 		typeName += strings.Repeat("[]", col.ArrayDims)
 	}
 	parts = append(parts, typeName)
 
-	if col.NotNull {
+	if col.Identity != nil {
+		parts = append(parts, postgresIdentity(col.Identity))
+	} else if col.NotNull {
 		parts = append(parts, "NOT NULL")
 	}
 
