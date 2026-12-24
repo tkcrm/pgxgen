@@ -1,13 +1,13 @@
 package ver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,29 +17,41 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-var requestURL = "https://api.github.com/repos/tkcrm/pgxgen/releases/latest"
+type limits struct {
+	bytes   int64
+	timeout time.Duration
+}
 
-// CheckAndUpdateVersion checks the version and updates the binary if necessary
+type releaseClient struct {
+	client                        *http.Client
+	latestURL                     string
+	executable                    func() (string, error)
+	metadata, archive, extraction limits
+}
+
+func newReleaseClient() *releaseClient {
+	return &releaseClient{
+		client:     &http.Client{},
+		latestURL:  "https://api.github.com/repos/tkcrm/pgxgen/releases/latest",
+		executable: os.Executable,
+		metadata:   limits{bytes: 4 << 20, timeout: 5 * time.Second},
+		archive:    limits{bytes: 128 << 20, timeout: 2 * time.Minute},
+		extraction: limits{bytes: 512 << 20, timeout: 30 * time.Second},
+	}
+}
+
+// CheckAndUpdateVersion checks the version and updates the binary if necessary.
 func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion string) error {
+	return newReleaseClient().checkAndUpdateVersion(ctx, l, currentVersion)
+}
+
+func (c *releaseClient) checkAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion string) error {
 	l.Infof("Checking for new version (current: %s)", currentVersion)
-
-	// Get information about the latest release
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return fmt.Errorf("client: could not create request: %w", err)
-	}
-
-	client := &http.Client{
-		Timeout: time.Second * 5,
-	}
-
-	githubResp, err := client.Do(req)
-	if err != nil {
+	var metadata bytes.Buffer
+	if err := c.fetch(ctx, c.latestURL, &metadata, c.metadata); err != nil {
 		return fmt.Errorf("failed to get latest release: %w", err)
 	}
-	defer func() { _ = githubResp.Body.Close() }()
-
-	latestRelease, err := readRelease(githubResp.Body)
+	latestRelease, err := readRelease(&metadata)
 	if err != nil {
 		return fmt.Errorf("decode latest release: %w", err)
 	}
@@ -66,7 +78,7 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 	l.Infof("New version available: %s -> %s, starting update", currentVersion, latestRelease.TagName)
 
 	// Get path to current executable
-	exePath, err := os.Executable()
+	exePath, err := c.executable()
 	if err != nil {
 		return fmt.Errorf("failed to get executable path: %w", err)
 	}
@@ -98,7 +110,7 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 	l.Infof("Found asset download URL: %s", downloadURL)
 	l.Info("Downloading archive...")
 
-	if err := installRelease(http.DefaultClient, installDir, dirName, downloadURL); err != nil {
+	if err := c.installRelease(ctx, installDir, dirName, downloadURL); err != nil {
 		return err
 	}
 
@@ -106,67 +118,69 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 	return nil
 }
 
-func installRelease(client *http.Client, installDir, dirName, downloadURL string) error {
-	// Stage beside the executable so the final rename stays on one filesystem
-	// even when the system temp directory is a separate mount.
+func (c *releaseClient) fetch(ctx context.Context, url string, dst io.Writer, bound limits) error {
+	ctx, cancel := context.WithTimeout(ctx, bound.timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %s", resp.Status)
+	}
+	if resp.ContentLength > bound.bytes {
+		return fmt.Errorf("response exceeds %d bytes", bound.bytes)
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, bound.bytes+1))
+	if err != nil {
+		return fmt.Errorf("read response: %w", err)
+	}
+	if n > bound.bytes {
+		return fmt.Errorf("response exceeds %d bytes", bound.bytes)
+	}
+	if resp.ContentLength >= 0 && n != resp.ContentLength {
+		return io.ErrUnexpectedEOF
+	}
+	return ctx.Err()
+}
+
+func (c *releaseClient) installRelease(ctx context.Context, installDir, dirName, downloadURL string) error {
+	// Stage beside the executable so the final rename stays on one filesystem.
 	tempDir, err := os.MkdirTemp(installDir, ".pgxgen-update-*")
 	if err != nil {
 		return fmt.Errorf("failed to create update directory in %s: %w", installDir, err)
 	}
 	defer func() { _ = os.RemoveAll(tempDir) }()
 
-	downloadResp, err := client.Get(downloadURL)
-	if err != nil {
-		return fmt.Errorf("failed to download new version: %w", err)
-	}
-	defer func() { _ = downloadResp.Body.Close() }()
-
-	if downloadResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to download: status code %d", downloadResp.StatusCode)
-	}
-
-	// Save archive
 	archivePath := filepath.Join(tempDir, "release.tar.gz")
-	archiveFile, err := os.Create(archivePath)
+	err = writeFile(archivePath, func(w io.Writer) error { return c.fetch(ctx, downloadURL, w, c.archive) })
 	if err != nil {
-		return fmt.Errorf("failed to create archive file: %w", err)
-	}
-	defer func() { _ = archiveFile.Close() }()
-
-	if _, err := io.Copy(archiveFile, downloadResp.Body); err != nil {
-		return fmt.Errorf("failed to save archive: %w", err)
+		return fmt.Errorf("failed to download archive: %w", err)
 	}
 
-	// Extract archive
-	cmd := exec.Command("tar", "-xzf", archivePath, "-C", tempDir)
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to extract tar.gz archive: %w", err)
-	}
-
-	// Find extracted binary
 	binaryName := "pgxgen"
 	if runtime.GOOS == "windows" {
 		binaryName += ".exe"
 	}
-	newBinaryPath := filepath.Join(tempDir, dirName, binaryName)
-
-	// Check if file exists
-	if _, err := os.Stat(newBinaryPath); err != nil {
-		return fmt.Errorf("binary not found in archive: %w", err)
+	newBinaryPath := filepath.Join(tempDir, binaryName)
+	if err := extractBinary(ctx, archivePath, dirName+"/"+binaryName, newBinaryPath, c.extraction); err != nil {
+		return fmt.Errorf("failed to extract tar.gz archive: %w", err)
 	}
-
-	// Make new binary executable
 	if err := os.Chmod(newBinaryPath, 0o755); err != nil {
 		return fmt.Errorf("failed to make binary executable: %w", err)
 	}
-
-	// Replace old binary with new one
-	oldBinaryPath := filepath.Join(installDir, binaryName)
-
-	if err := os.Rename(newBinaryPath, oldBinaryPath); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Rename(newBinaryPath, filepath.Join(installDir, binaryName)); err != nil {
 		return fmt.Errorf("failed to replace binary: %w", err)
 	}
-
 	return nil
 }
 

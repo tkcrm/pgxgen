@@ -61,11 +61,13 @@ func TestInstallRelease(t *testing.T) {
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(body)
 		}))
-		installErr := installRelease(server.Client(), installDir, dirName, server.URL)
+		client := newReleaseClient()
+		client.client = server.Client()
+		installErr := client.installRelease(t.Context(), installDir, dirName, server.URL)
 
 		got, err := os.ReadFile(exe)
 		require.NoError(t, err)
-		require.Equal(t, want, string(got))
+		require.Equal(t, want, string(got), "install error: %v", installErr)
 		if runtime.GOOS != "windows" {
 			info, err := os.Stat(exe)
 			require.NoError(t, err)
@@ -89,8 +91,7 @@ func TestInstallRelease(t *testing.T) {
 	}
 
 	t.Run("preserve executable on extraction failure", func(t *testing.T) {
-		var exitErr *exec.ExitError
-		require.ErrorAs(t, install(t, t.TempDir(), []byte("broken archive"), "old"), &exitErr)
+		require.ErrorContains(t, install(t, t.TempDir(), []byte("broken archive"), "old"), "failed to extract")
 	})
 }
 
@@ -98,6 +99,8 @@ func TestInstallReleaseRequiresInstallDirBeforeDownload(t *testing.T) {
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("unexpected download")
 	}))
-	err := installRelease(server.Client(), filepath.Join(t.TempDir(), "missing"), "pgxgen_v1.0.0", server.URL)
+	client := newReleaseClient()
+	client.client = server.Client()
+	err := client.installRelease(t.Context(), filepath.Join(t.TempDir(), "missing"), "pgxgen_v1.0.0", server.URL)
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
