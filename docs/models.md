@@ -281,3 +281,32 @@ sqlc:
       - column: orders.amount
         go_type: "github.com/shopspring/decimal.Decimal"
 ```
+
+### Column overrides across schemas
+
+Use the SQL name of the table or view and its column. The short form
+`users.id` only applies to the default schema, which is `public` for
+PostgreSQL and MySQL and `main` for SQLite. Use `shop.users.id` for a
+table in `shop` and `shop.roster.id` for a view in the same schema.
+
+```yaml
+sqlc:
+  overrides:
+    columns:
+      - column: users.id
+        go_type: int32
+      - column: shop.users.id
+        go_type: int64
+        go_struct_tag: 'json:"shop_id"'
+```
+
+With shared models, an explicit `public.users.id` takes precedence over
+`users.id` regardless of YAML order. The rule applies separately to
+`go_type` and `go_struct_tag`. A qualified tag can therefore replace the
+short form's tag while keeping its type. A tag such as `json:"shop_id"`
+replaces the generated JSON tag for that field. These rules cover exact
+names, without wildcard patterns or dots inside an identifier.
+
+If your shared models previously relied on `users.id` affecting every
+schema, add an explicit entry for each additional schema and regenerate
+the models and queries together.

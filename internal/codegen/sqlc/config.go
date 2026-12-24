@@ -127,7 +127,15 @@ func buildSQLCConfig(configDir string, schema *config.SchemaConfig) (*sqlcConfig
 			}
 			allOverrides = append(allOverrides, entry)
 		}
-		for _, c := range overrides.Columns {
+		columns := overrides.Columns
+		if schema.Models != nil {
+			defaultSchema := "public"
+			if schema.Engine == "sqlite" {
+				defaultSchema = "main"
+			}
+			columns = overrides.QualifiedColumns(defaultSchema)
+		}
+		for _, c := range columns {
 			entry := map[string]any{
 				"column": c.Column,
 			}
