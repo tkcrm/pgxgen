@@ -69,7 +69,7 @@ func TestPublishedExamples(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(migrations, "001_users.sql"), ddl, 0o644))
 			path := filepath.Join(dir, "pgxgen.yaml")
 			require.NoError(t, os.WriteFile(path, data, 0o644))
-			for _, command := range []string{"validate", "generate"} {
+			for _, command := range []string{"validate", "generate", "check"} {
 				require.NoError(t, cli.NewApp("test").Run(t.Context(), []string{"pgxgen", "--config", path, command}))
 			}
 			require.FileExists(t, filepath.Join(dir, "sql", "queries", engine, "users", "users_gen.sql"))

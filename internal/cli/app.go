@@ -44,6 +44,7 @@ func NewApp(version string) *cli.Command {
 		},
 		Commands: []*cli.Command{
 			newGenerateCmd(l),
+			newCheckCmd(l),
 			newSchemaCmd(l),
 			newMigrateCmd(),
 			newValidateCmd(l),
@@ -90,6 +91,46 @@ func runGenerate(ctx context.Context, cmd *cli.Command, l logger.Logger, targets
 		Targets: targets,
 	})
 	return err
+}
+
+// Keep the check report deterministic by omitting progress and elapsed times.
+type checkLogger struct{ logger.Logger }
+
+func (checkLogger) Info(...any)          {}
+func (checkLogger) Infof(string, ...any) {}
+
+func newCheckCmd(l logger.Logger) *cli.Command {
+	return &cli.Command{
+		Name:  "check",
+		Usage: "Check generated files for drift without modifying the project",
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if cmd.NArg() != 0 {
+				return errors.New("check takes no arguments")
+			}
+			ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+			defer stop()
+			cfg, err := loadV2Config(cmd)
+			if err != nil {
+				return err
+			}
+			orch := codegen.NewOrchestrator(checkLogger{l}, cfg, cmd.String("config"))
+			changes, err := orch.Check(ctx)
+			if err != nil {
+				return fmt.Errorf("check failed: %w", err)
+			}
+			out := cmd.Root().Writer
+			if len(changes) == 0 {
+				_, err = fmt.Fprintln(out, "generated files are up to date")
+				return err
+			}
+			for _, change := range changes {
+				if _, err := fmt.Fprintln(out, change.Kind, change.Path); err != nil {
+					return err
+				}
+			}
+			return errors.New("generated files out of date")
+		},
+	}
 }
 
 func newGenerateCmd(l logger.Logger) *cli.Command {

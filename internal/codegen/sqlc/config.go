@@ -3,6 +3,7 @@ package sqlc
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
@@ -84,6 +85,11 @@ func buildConfig(configDir string, schema *config.SchemaConfig, tables []config.
 	entries, err := buildEntries(dir, schema, tables)
 	if err != nil {
 		return nil, err
+	}
+	// Source discovery and sqlc both glob absolute paths. A metacharacter
+	// in the project prefix could silently select an unrelated directory.
+	if len(entries) > 0 && strings.ContainsAny(dir, "*?[") {
+		return nil, fmt.Errorf("sqlc requires a config directory without glob characters (* ? [), got %q", dir)
 	}
 	cfg := &sqlcConfig{Version: "2", SQL: entries}
 	if dryRun || len(cfg.SQL) == 0 {

@@ -27,7 +27,29 @@ func (s *sqlcStage) prepareSchema(ctx context.Context, dir string, cfg *sqlcConf
 	if err != nil {
 		return err
 	}
+	// sqlc always joins schema paths to the worker config directory,
+	// including absolute paths. Rebase the active copy only. On separate
+	// volumes no relative path exists, so use the same staged migrations
+	// as for Goose.
 	var staged bool
+	if s.checkDir != "" || filepath.IsAbs(first.Schema) {
+		base, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		worker := base
+		if s.checkDir != "" {
+			worker = s.checkDir
+		}
+		if rel, err := filepath.Rel(worker, resolveDir(base, first.Schema)); err == nil {
+			cfg.SQL = slices.Clone(cfg.SQL)
+			for i := range cfg.SQL {
+				cfg.SQL[i].Schema = rel
+			}
+		} else {
+			staged = true
+		}
+	}
 	contents := make([]string, len(paths))
 	for i, path := range paths {
 		if err := ctx.Err(); err != nil {
@@ -78,7 +100,7 @@ func (s *sqlcStage) prepareSchema(ctx context.Context, dir string, cfg *sqlcConf
 	}
 	cfg.SQL = slices.Clone(cfg.SQL)
 	for i := range cfg.SQL {
-		cfg.SQL[i].Schema = filepath.Join(filepath.Base(s.root.Path), "schema")
+		cfg.SQL[i].Schema = filepath.Join(s.inputRoot, "schema")
 	}
 	return nil
 }

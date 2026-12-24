@@ -2,6 +2,7 @@ package sqlc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,9 +20,11 @@ type File struct {
 }
 
 type sqlcStage struct {
-	root   outputpath.Directory
-	config sqlcConfig
-	files  []File
+	checkDir  string // private .pgxgen outside the project for read-only checks
+	inputRoot string // sqlc may expand absolute input paths as globs
+	root      outputpath.Directory
+	config    sqlcConfig
+	files     []File
 }
 
 // Render runs the normal worker with private query and output paths. Keep
@@ -34,13 +37,81 @@ func (g *Generator) Render(ctx context.Context, prepared *PreparedConfig, querie
 	return stage.files, nil
 }
 
+// RenderCheck keeps even transient sqlc files outside the project. The
+// embedded worker accepts configs only in a directory named .pgxgen.
+func (g *Generator) RenderCheck(ctx context.Context, prepared *PreparedConfig, queries QueryOverlay) (files []File, result error) {
+	if len(prepared.cfg.SQL) == 0 {
+		return nil, ctx.Err()
+	}
+	root, err := os.Stat(g.configDir)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := outputpath.Resolve("", os.TempDir())
+	if err != nil {
+		return nil, err
+	}
+	// Relative paths alone miss aliases on case-insensitive volumes.
+	for base := parent; ; base = filepath.Dir(base) {
+		info, err := os.Stat(base)
+		if err != nil {
+			return nil, err
+		}
+		if os.SameFile(root, info) {
+			return nil, fmt.Errorf("check requires a temporary directory outside the project, got %q", parent)
+		}
+		if filepath.Dir(base) == base {
+			break
+		}
+	}
+	dir, err := os.MkdirTemp(parent, "pgxgen-check-")
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := outputpath.RecordDirectory(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := tmp.Check(); err != nil {
+			result = errors.Join(result, err)
+			return
+		}
+		result = errors.Join(result, os.Remove(dir))
+	}()
+	stage := &sqlcStage{checkDir: filepath.Join(dir, ".pgxgen")}
+	if err := g.run(ctx, prepared, queries, stage); err != nil {
+		return nil, err
+	}
+	return stage.files, nil
+}
+
 func (s *sqlcStage) open(dir string) error {
 	root, err := os.MkdirTemp(dir, "stage-")
 	if err != nil {
 		return fmt.Errorf("create sqlc stage: %w", err)
 	}
 	s.root, err = outputpath.RecordDirectory(root)
-	return err
+	if err != nil {
+		return err
+	}
+	s.inputRoot = filepath.Base(root)
+	if s.checkDir != "" && strings.ContainsAny(dir, "*?[") {
+		// sqlc joins the temporary config directory to every input and
+		// passes the absolute path through filepath.Glob. Spell each
+		// metacharacter literally in the query and Goose input prefix.
+		escaped := strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]").Replace(root)
+		if filepath.Separator != '\\' {
+			escaped = strings.ReplaceAll(escaped, "\\", "\\\\")
+		}
+		relative, err := filepath.Rel(dir, escaped)
+		matches, globErr := filepath.Glob(escaped)
+		if err != nil || globErr != nil || len(matches) != 1 || matches[0] != root {
+			return fmt.Errorf("sqlc cannot expand temporary path %q safely, choose a TMPDIR without glob characters", dir)
+		}
+		s.inputRoot = relative
+	}
+	return nil
 }
 
 func (s *sqlcStage) init(dir string, cfg sqlcConfig) error {
@@ -62,11 +133,11 @@ func (s *sqlcStage) init(dir string, cfg sqlcConfig) error {
 }
 
 // Leave handwritten inputs at their original paths for sqlc diagnostics.
-// A literal glob character would be reinterpreted by sqlc, so isolate that
-// name in a one-file directory and supply the directory as an input.
+// Copy inputs from other volumes and isolate literal glob characters in
+// one-file directories so sqlc does not re-interpret them as patterns.
 func (s *sqlcStage) addQuery(i int, path string, data []byte, generated bool) error {
 	entry := &s.config.SQL[i]
-	if generated || strings.ContainsAny(path, "*?[]") {
+	if generated || filepath.IsAbs(path) || strings.ContainsAny(path, "*?[]") {
 		dir := filepath.Join("queries", strconv.Itoa(i), strconv.Itoa(len(entry.Queries)))
 		if err := os.MkdirAll(filepath.Join(s.root.Path, dir), 0o700); err != nil {
 			return err
@@ -75,8 +146,8 @@ func (s *sqlcStage) addQuery(i int, path string, data []byte, generated bool) er
 		if err := os.WriteFile(filepath.Join(s.root.Path, dir, base), data, 0o600); err != nil {
 			return err
 		}
-		path = filepath.Join(filepath.Base(s.root.Path), dir)
-		if !strings.ContainsAny(base, "*?[]") {
+		path = filepath.Join(s.inputRoot, dir)
+		if !strings.ContainsAny(base, "*?[]\\") {
 			path = filepath.Join(path, base)
 		}
 	}
@@ -84,13 +155,13 @@ func (s *sqlcStage) addQuery(i int, path string, data []byte, generated bool) er
 	return nil
 }
 
-func (s *sqlcStage) collect(ctx context.Context, cfg sqlcConfig) error {
+func (s *sqlcStage) collect(ctx context.Context, projectDir string, cfg sqlcConfig) error {
 	if err := s.root.Check(); err != nil {
 		return err
 	}
 	for i, entry := range cfg.SQL {
 		output := filepath.Join(s.root.Path, "out", strconv.Itoa(i))
-		dest := resolveDir(filepath.Dir(s.root.Path), entry.Gen.Go.Out)
+		dest := resolveDir(projectDir, entry.Gen.Go.Out)
 		entries, err := os.ReadDir(output)
 		if err != nil {
 			return fmt.Errorf("read sqlc output for %q: %w", dest, err)

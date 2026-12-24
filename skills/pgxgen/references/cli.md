@@ -25,6 +25,36 @@ pgxgen example --engine mysql
 pgxgen example --engine sqlite > sqlite.yaml
 ```
 
+## Check generated files in CI
+
+Run `pgxgen check` after checking out the project. For example, a CI job
+with pgxgen and the project's Go dependencies available can run both steps.
+
+```sh
+pgxgen --config db/pgxgen.yaml check && go build ./...
+```
+
+The check runs full generation for every schema, including embedded sqlc.
+It compares CRUD and custom SQL, models, query packages and constants with
+the files on disk. It exits zero when they match. Drift returns a nonzero
+exit status and lists each `missing`, `modified` or `obsolete` file in path
+order, relative to the configuration directory. Paths on another Windows
+volume remain absolute. Configuration or compiler errors return nonzero
+and report the cause. A failed check prints no partial list.
+
+With `defaults.crud.auto_clean: true`, commit the ownership manifest with the
+generated files. The check compares that manifest and uses the same ownership
+rules as generation to identify obsolete outputs. It leaves unrelated files
+alone. If a managed file was edited, review the changes before regenerating.
+Generation refuses to overwrite those edits. Only active cleanup history
+identifies obsolete files. Other checks cover the current outputs.
+
+The check leaves the project untouched. It runs sqlc in the system temporary
+directory, which must be outside the configuration directory. If sqlc
+cannot safely expand the temporary path, choose a `TMPDIR` without glob
+characters. The check ignores diagnostic sqlc snapshots even with
+`keep_generated_config: true`. The Go build is a separate CI step.
+
 ## Validate and generate
 
 ```sh
@@ -33,9 +63,9 @@ pgxgen generate --dry-run
 pgxgen generate --debug
 ```
 
-`validate`, `generate` and `watch` check every schema before writing any files.
-They check configured tables, primary columns, soft-delete columns and write
-filters after applying defaults. A missing reference in the last schema stops
+Before any writes, `validate`, `check`, `generate` and `watch` verify every
+schema. They check configured tables, primary columns, soft-delete columns
+and write filters after applying defaults. A missing reference in the last schema stops
 the run before the first schema writes output.
 
 Validation checks all configured stages. Generation subcommands check the
@@ -55,6 +85,8 @@ expressions such as `lower(email)` are left to the SQL compiler. The
 built-in update template requires at least one column after `skip_columns`.
 
 Validation checks the shared model import path without compiling queries.
+For sqlc projects, keep `*`, `?` and `[` out of the absolute configuration
+directory path. They can cause a glob to select SQL from a different project.
 A dry run shows planned file actions and skips model import resolution and
 sqlc, which needs query files on disk. Use `--debug` for timing. The same
 flags work on the generation subcommands.
@@ -188,7 +220,7 @@ return status 1 and can leave earlier files updated.
 Every v0.6.x release supports `pgxgen migrate`. No final converter version
 or removal date is planned. Retirement would require a separate announcement.
 Maintaining the v1 mappings and regression tests lets older projects upgrade
-directly, while `validate`, `generate` and `watch` use only v2.
+directly, while `validate`, `check`, `generate` and `watch` use only v2.
 
 Choose an unused filename beside the original config for the preview.
 

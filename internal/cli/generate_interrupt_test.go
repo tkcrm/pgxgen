@@ -16,6 +16,7 @@ import (
 	"github.com/tkcrm/pgxgen/internal/cli"
 )
 
+func TestCheckInterrupt(t *testing.T)    { testInterrupt(t, "check", true) }
 func TestGenerateInterrupt(t *testing.T) { testInterrupt(t, "generate", false) }
 func TestWatchInterrupt(t *testing.T)    { testInterrupt(t, "watch", false) }
 
@@ -103,10 +104,21 @@ schemas:
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "PGXGEN_TEST_INTERRUPT=child")
 	if autoClean {
-		// Launch from outside the project and reload a non-default filename.
+		// Launch from outside the project with a non-default config filename.
 		cmd.Dir = t.TempDir()
 		path := filepath.Join(root, configName)
 		cmd.Env = append(cmd.Env, "PGXGEN_TEST_CONFIG="+path)
+	}
+	workerParent := root
+	if command == "check" {
+		tmp := t.TempDir()
+		cmd.Env = append(cmd.Env, "TMPDIR="+tmp)
+		workerParent = filepath.Join(tmp, "pgxgen-check-*")
+		defer func() {
+			files, err := os.ReadDir(tmp)
+			require.NoError(t, err)
+			require.Empty(t, files)
+		}()
 	}
 	cmd.Stdout, cmd.Stderr = log, log
 	require.NoError(t, cmd.Start())
@@ -129,7 +141,7 @@ schemas:
 		}
 	}
 	require.Eventually(t, func() bool {
-		files, _ := filepath.Glob(filepath.Join(root, ".pgxgen", "sqlc-run-*.yaml"))
+		files, _ := filepath.Glob(filepath.Join(workerParent, ".pgxgen", "sqlc-run-*.yaml"))
 		return len(files) == 1
 	}, 10*time.Second, time.Millisecond)
 	require.NoError(t, cmd.Process.Signal(os.Interrupt))
