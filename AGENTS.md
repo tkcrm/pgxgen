@@ -28,7 +28,7 @@ generator's own diff.
 
 ## Start with the task
 
-Read [README.md](README.md) for the public contract. The bundled
+Start with [README.md](README.md) and the relevant guide in [docs/](docs/). The bundled
 [pgxgen skill](skills/pgxgen/SKILL.md) covers user configuration and CRUD.
 Use the [sqlc skill](skills/sqlc/SKILL.md) for query annotations and overrides.
 Check examples against the actual CLI and the sqlc version in [go.mod](go.mod).
@@ -39,7 +39,7 @@ dependency APIs against the selected module versions.
 | Task | Where to change it |
 | --- | --- |
 | CLI command, flags, help, validation, `init` or `example` | `cmd/pgxgen/main.go` starts `internal/cli/app.go`. Check the command registration in `NewApp` and its action. |
-| YAML option or default | `internal/config/v2.go` defines types and path helpers. `loader.go` loads v2 and merges method defaults. `migrate.go` converts v1. Update `schemas/pgxgen-schema.json`, CLI examples, README and relevant `skills/pgxgen/references/` pages together. |
+| YAML option or default | `internal/config/v2.go` defines types and path helpers. `loader.go` loads v2 and merges method defaults. `migrate.go` converts v1. Update `schemas/pgxgen-schema.json`, the relevant guide and affected examples together. |
 | Schema input or missing database object | Trace `internal/sqlparser/schemafiles.go` → engine parser → `internal/sqlparser/catalog/`. Directory input sorts SQL files and skips `*.down.sql`. PostgreSQL uses Oliphant, MySQL uses TiDB, SQLite uses ANTLR. |
 | Generated query or SQL dialect | `internal/codegen/crud/generator.go` builds template data. Check `internal/engine/` and `internal/codegen/crud/templates/<engine>/*.sql.tmpl`. Custom templates take precedence over embedded defaults. |
 | Go identifier, singularization, rename or collision | `internal/codegen/naming/` is shared by CRUD, constants, models and type mapping. Check `config.ParseTableKey` for schema-qualified names. |
@@ -50,6 +50,26 @@ dependency APIs against the selected module versions.
 | SQL formatting | Trace `internal/sqlfmt/sqlfmt.go` through `lexer/`, `parser/` and `formatters/`. Test comments, sqlc annotations and formatting twice. |
 | Consolidated DDL | `internal/ddlgen/` consumes the catalog. The `schema` command currently emits PostgreSQL and SQLite DDL. |
 | Installation, version or self-update | `scripts/install.sh`, `cmd/pgxgen/main.go`, `internal/updater/`, `internal/ver/` and `.goreleaser.yml`. Preserve the Homebrew guard and stage updates beside the executable for atomic rename. |
+
+## Documentation sources
+
+Keep the README short. Put detailed user guidance in `docs/configuration.md`,
+`docs/crud.md`, `docs/models.md` and `docs/cli.md`. These four guides also ship
+with the pgxgen skill. Keep them readable outside the repository. Update
+[docs/development.md](docs/development.md) for contributor workflows.
+
+- Edit `internal/config/example/pgxgen.yaml.tmpl` and the engine defaults in
+  `internal/config/example/example.go` for CLI and published example changes.
+  Maintain the matching SQL migrations in `docs/examples/*.sql`.
+- Run `make docs` to refresh `docs/examples/*.yaml` and
+  `skills/pgxgen/references/*.md`. Include these outputs in the same change.
+  Edit their sources instead of editing generated copies.
+- Run `make docs-check` for a read-only comparison and JSON Schema validation.
+  Run `go test -count=1 ./internal/docgen` to compare CLI output, validate,
+  generate and compile the PostgreSQL, MySQL and SQLite examples.
+- Put version-specific migration instructions in
+  `.github/release-notes/<exact-tag>.md` before tagging. The release workflow
+  prepends the matching guide to the generated changelog.
 
 ## Generation contracts
 
@@ -82,8 +102,9 @@ dependency APIs against the selected module versions.
 
 Use the Go toolchain from `go.mod`. Run `go run ./cmd/pgxgen --help` to inspect
 this checkout. `make build` builds the local binary. `make install` changes the
-installed CLI. Format touched Go files with `gofumpt -w <files>`. The command `make fmt`
-rewrites the whole tree.
+installed CLI. Format touched Go files with
+`env GOWORK=off go tool -modfile=dev/tools/go.mod gofumpt -w <files>`.
+The command `make fmt` rewrites the whole tree.
 
 Start with focused tests. Add a regression test that reproduces the failure
 before applying a fix. Use `t.TempDir()` for generated projects and `t.Context()`
@@ -111,6 +132,7 @@ For Go changes, follow [.github/workflows/go.yml](.github/workflows/go.yml).
 go build ./...
 go vet ./...
 make lint
+make docs-check
 go test ./...
 goreleaser check
 ```
@@ -122,9 +144,15 @@ goreleaser check
   `version: latest`. `make lint-gopls` also catches editor diagnostics such
   as `writestring` even when gopls exits successfully. `make lint` runs both.
 - Keep application dependencies in the root module. After changing them run
-  `go mod tidy` and review both module files. Keep gopls in `dev/tools`.
-  Upgrade it with `go -C dev/tools get -tool golang.org/x/tools/gopls@<version>`
-  followed by `go -C dev/tools mod tidy`, `make lint` and `go test ./...`.
+  `go mod tidy` and review both module files.
+- Pin Go development tools (gopls, gofumpt and jv) in `dev/tools/go.mod`.
+  Use the Makefile targets, which run
+  `env GOWORK=off go tool -modfile=dev/tools/go.mod <tool>` from the root.
+  Do not install or use global copies. Different versions can change output.
+- Add or update one tool with `go -C dev/tools get -tool <package>@<version>`,
+  then `go -C dev/tools mod tidy` and `make tools`. Use `make update-tools`
+  to upgrade all tools deliberately. Run `make docs` and the checks above.
+  Review the tool module and generated changes separately.
 
 ## CLI smoke test
 

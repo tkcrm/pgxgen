@@ -37,6 +37,9 @@ jobs:
       - name: Lint
         run: make lint
 
+      - name: Check generated documentation
+        run: make docs-check
+
       - name: Test
         run: go test -v ./...
 

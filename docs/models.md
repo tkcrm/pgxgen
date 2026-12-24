@@ -1,0 +1,242 @@
+# Go models and typed SQL names
+
+Use `models` under a schema to generate Go structs for tables and views,
+plus PostgreSQL enum types. Run `pgxgen generate models` for standalone
+models or `pgxgen generate` to include configured query generation.
+
+## Share models across query packages
+
+```yaml
+models:
+  output_dir: internal/domain
+  package_name: domain
+  output_file_name: models_gen.go
+  sql_package: pgx/v5
+  emit_db_tags: true
+  emit_json_tags: true
+  custom_tags:
+    - name: validate
+      format: required
+sqlc:
+  defaults:
+    sql_package: pgx/v5
+    emit_interface: true
+  overrides:
+    rename: { api_key: APIKey }
+```
+
+Set `models.output_dir` and `models.package_name`. The filename defaults to
+`models.go`. pgxgen infers the import path from the nearest enclosing
+`go.mod` above the output directory. Set `models.package_path` to override
+it. Keep the model directory separate from the sqlc output directory.
+
+When both `models` and `sqlc` are present, the query packages import shared
+models under the alias `models`. Without `models`, sqlc emits local models.
+Set `skip_tables` (tables or views) or `skip_enums` to omit specific names.
+Provide any omitted types still referenced by queries in a handwritten file.
+
+The `db` and `json` tags use SQL column names. They can also be enabled by
+sqlc defaults. Custom tags apply to non-nullable columns. For a specific
+column, set `go_struct_tag` in `sqlc.overrides.columns`.
+`include_struct_comments` adds a Swagger `@name` comment.
+
+## Names and enums
+
+The lowercase word `id` becomes `ID`. For example, `user_id` becomes `UserID`,
+`role_ids` becomes `RoleIds` and `identity` becomes `Identity`.
+Model names use the singular table key unless `sqlc.defaults.emit_exact_table_names`
+is enabled. A PostgreSQL table `shop.orders` in a non-default schema becomes
+`ShopOrder`. The enum `shop.order_status` becomes `ShopOrderStatus`.
+
+Use `sqlc.overrides.rename` to set exported Go names. Column keys are raw SQL
+names. The key for a singular model is the singularized table key, for example
+`shop_order`. Enum types and values have separate keys such as `user_status`
+and `user_status_active`. Provide a handwritten nullable enum wrapper through
+`models.custom_types` to suppress generation of the matching `Null...` type.
+
+## Typed constants
+
+Set `defaults.constants.include_column_names: true` and configure a Go output
+directory. Each package gets one `constants_gen.go` without imports.
+
+```go
+table := TableUsers.String()        // "users"
+column := ColumnUsersID.String()    // "id"
+columns := UsersColumns().Strings() // SQL column names in schema order
+```
+
+Each call returns a fresh list. For `shop.orders`, use `TableShopOrders`,
+`ColumnShopOrdersID` and `ShopOrdersColumns()`. Set
+`constants: {include_column_names: false}` on a table for just its table name.
+Table constants use the original table key with dots replaced by underscores
+when matching renames. SQL values stay unchanged.
+
+## Type resolution
+
+pgxgen checks column-specific `sqlc.overrides.columns`, then
+`sqlc.overrides.types`, then `models.type_overrides`, then the engine's
+built-in mapping. Prefer sqlc overrides when models and queries need the same
+custom Go type. Define local types in a separate file in the models package,
+list them in `models.custom_types` and use `go_type: {type: MyType}`.
+
+Use `models.emit_pointers_for_null` for supported nullable types. For PostgreSQL
+this option applies to pgx only. The pointer column applies to both pgx versions
+for integers, floats, strings and booleans. For dates, timestamps, intervals
+and UUIDs it applies only to pgx/v4. pgx/v5 keeps its native types for these
+columns. Both pgx versions use `pgtype.Numeric` for numeric and money.
+
+## PostgreSQL Type Mapping
+
+### Integers
+
+| SQL Type                   | NOT NULL | Nullable (pgx/v5) | Nullable (database/sql) | Nullable (pointers) |
+| -------------------------- | -------- | ----------------- | ----------------------- | ------------------- |
+| smallint, int2, serial2    | `int16`  | `pgtype.Int2`     | `sql.NullInt16`         | `*int16`            |
+| integer, int, int4, serial | `int32`  | `pgtype.Int4`     | `sql.NullInt32`         | `*int32`            |
+| bigint, int8, bigserial    | `int64`  | `pgtype.Int8`     | `sql.NullInt64`         | `*int64`            |
+
+### Floating Point
+
+| SQL Type                 | NOT NULL                                | Nullable (pgx/v5) | Nullable (database/sql) | Nullable (pointers) |
+| ------------------------ | --------------------------------------- | ----------------- | ----------------------- | ------------------- |
+| real, float4             | `float32`                               | `pgtype.Float4`   | `sql.NullFloat64`       | `*float32`          |
+| double precision, float8 | `float64`                               | `pgtype.Float8`   | `sql.NullFloat64`       | `*float64`          |
+| numeric, money           | `pgtype.Numeric` (pgx) / `string` (sql) | `pgtype.Numeric`  | `sql.NullString`        | `pgtype.Numeric`    |
+
+### Strings
+
+| SQL Type                          | NOT NULL | Nullable (pgx/v5) | Nullable (database/sql) | Nullable (pointers) |
+| --------------------------------- | -------- | ----------------- | ----------------------- | ------------------- |
+| text, varchar, char, citext, name | `string` | `pgtype.Text`     | `sql.NullString`        | `*string`           |
+
+### Boolean
+
+| SQL Type      | NOT NULL | Nullable (pgx/v5) | Nullable (database/sql) | Nullable (pointers) |
+| ------------- | -------- | ----------------- | ----------------------- | ------------------- |
+| boolean, bool | `bool`   | `pgtype.Bool`     | `sql.NullBool`          | `*bool`             |
+
+### Date/Time
+
+| SQL Type    | NOT NULL                                    | Nullable (pgx/v5)    | Nullable (database/sql) | Nullable (pointers) |
+| ----------- | ------------------------------------------- | -------------------- | ----------------------- | ------------------- |
+| date        | `pgtype.Date` (pgx/v5) / `time.Time`        | `pgtype.Date`        | `sql.NullTime`          | `*time.Time`        |
+| timestamp   | `pgtype.Timestamp` (pgx/v5) / `time.Time`   | `pgtype.Timestamp`   | `sql.NullTime`          | `*time.Time`        |
+| timestamptz | `pgtype.Timestamptz` (pgx/v5) / `time.Time` | `pgtype.Timestamptz` | `sql.NullTime`          | `*time.Time`        |
+| interval    | `pgtype.Interval` (pgx/v5) / `int64`        | `pgtype.Interval`    | `sql.NullInt64`         | `*int64`            |
+
+### UUID
+
+| SQL Type | NOT NULL                             | Nullable (pgx/v5) | Nullable (other) | Nullable (pointers) |
+| -------- | ------------------------------------ | ----------------- | ---------------- | ------------------- |
+| uuid     | `pgtype.UUID` (pgx/v5) / `uuid.UUID` | `pgtype.UUID`     | `uuid.NullUUID`  | `*uuid.UUID`        |
+
+### JSON
+
+| SQL Type | pgx/v5   | pgx/v4         | database/sql      |
+| -------- | -------- | -------------- | ----------------- |
+| json     | `[]byte` | `pgtype.JSON`  | `json.RawMessage` |
+| jsonb    | `[]byte` | `pgtype.JSONB` | `json.RawMessage` |
+
+### Binary
+
+| SQL Type    | Go Type  |
+| ----------- | -------- |
+| bytea, blob | `[]byte` |
+
+### Network
+
+| SQL Type | pgx/v5 (NOT NULL)  | pgx/v5 (nullable)  | pgx/v4           | database/sql |
+| -------- | ------------------ | ------------------ | ---------------- | ------------ |
+| inet     | `netip.Addr`       | `*netip.Addr`      | `pgtype.Inet`    | `string`     |
+| cidr     | `netip.Prefix`     | `*netip.Prefix`    | `pgtype.CIDR`    | `string`     |
+| macaddr  | `net.HardwareAddr` | `net.HardwareAddr` | `pgtype.Macaddr` | `string`     |
+
+### Ranges (pgx only)
+
+| SQL Type  | pgx/v5                             | pgx/v4             |
+| --------- | ---------------------------------- | ------------------ |
+| daterange | `pgtype.Range[pgtype.Date]`        | `pgtype.Daterange` |
+| tsrange   | `pgtype.Range[pgtype.Timestamp]`   | `pgtype.Tsrange`   |
+| tstzrange | `pgtype.Range[pgtype.Timestamptz]` | `pgtype.Tstzrange` |
+| numrange  | `pgtype.Range[pgtype.Numeric]`     | `pgtype.Numrange`  |
+| int4range | `pgtype.Range[pgtype.Int4]`        | `pgtype.Int4range` |
+| int8range | `pgtype.Range[pgtype.Int8]`        | `pgtype.Int8range` |
+
+### Other
+
+| SQL Type      | pgx/v5                   | pgx/v4          | database/sql                |
+| ------------- | ------------------------ | --------------- | --------------------------- |
+| hstore        | `pgtype.Hstore`          | `pgtype.Hstore` | `any`               |
+| bit, varbit   | `pgtype.Bits`            | `pgtype.Varbit` | `any`               |
+| ltree, lquery | `string` / `pgtype.Text` | `string` / `sql.NullString` | `string` / `sql.NullString` |
+
+### Enums
+
+PostgreSQL `CREATE TYPE ... AS ENUM` generates:
+
+- NOT NULL: `EnumName` (CamelCase Go type)
+- Nullable: `NullEnumName`
+
+## MySQL Type Mapping
+
+| SQL Type                                            | NOT NULL                      | Nullable          |
+| --------------------------------------------------- | ----------------------------- | ----------------- |
+| varchar, text, char, tinytext, mediumtext, longtext | `string`                      | `sql.NullString`  |
+| tinyint(1)                                          | `bool`                        | `sql.NullBool`    |
+| tinyint                                             | `int8` / `uint8` (unsigned)   | `sql.NullInt16`   |
+| smallint                                            | `int16` / `uint16` (unsigned) | `sql.NullInt16`   |
+| int, integer, mediumint                             | `int32` / `uint32` (unsigned) | `sql.NullInt32`   |
+| bigint                                              | `int64` / `uint64` (unsigned) | `sql.NullInt64`   |
+| year                                                | `int16`                       | `sql.NullInt16`   |
+| float, double, real                                 | `float64`                     | `sql.NullFloat64` |
+| decimal, dec, fixed                                 | `string`                      | `sql.NullString`  |
+| boolean, bool                                       | `bool`                        | `sql.NullBool`    |
+| date, datetime, timestamp, time                     | `time.Time`                   | `sql.NullTime`    |
+| json                                                | `json.RawMessage`             | `json.RawMessage` |
+| blob, binary, varbinary                             | `[]byte`                      | `sql.NullString`  |
+| enum                                                | `string`                      | `string`          |
+
+MySQL supports unsigned types — `uint8`, `uint16`, `uint32`, `uint64` for unsigned integer columns.
+
+## SQLite Type Mapping
+
+| SQL Type                               | NOT NULL          | Nullable          | Nullable (pointers) |
+| -------------------------------------- | ----------------- | ----------------- | ------------------- |
+| integer, int, bigint, smallint, etc.   | `int64`           | `sql.NullInt64`   | `*int64`            |
+| text, varchar, char, clob, nchar, etc. | `string`          | `sql.NullString`  | `*string`           |
+| real, double, float                    | `float64`         | `sql.NullFloat64` | `*float64`          |
+| boolean, bool                          | `bool`            | `sql.NullBool`    | `*bool`             |
+| date, datetime, timestamp              | `time.Time`       | `sql.NullTime`    | `*time.Time`        |
+| decimal, numeric                       | `float64`         | `sql.NullFloat64` | `*float64`          |
+| json, jsonb                            | `json.RawMessage` | `json.RawMessage` | —                   |
+| blob                                   | `[]byte`          | `[]byte`          | —                   |
+
+## Overriding Types
+
+### In models config
+
+```yaml
+models:
+  type_overrides:
+    - sql_type: timestamptz
+      go_type: time.Time
+```
+
+Model overrides match the SQL type regardless of nullability. Use sqlc
+overrides for separate nullable mappings or third-party imports.
+
+### In sqlc overrides
+
+```yaml
+sqlc:
+  overrides:
+    types:
+      - db_type: uuid
+        go_type: "github.com/google/uuid.UUID"
+      - db_type: uuid
+        nullable: true
+        go_type: "github.com/google/uuid.NullUUID"
+    columns:
+      - column: orders.amount
+        go_type: "github.com/shopspring/decimal.Decimal"
+```

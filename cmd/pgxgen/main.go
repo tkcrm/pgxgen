@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"runtime/debug"
 
 	pgxcli "github.com/tkcrm/pgxgen/internal/cli"
-	"github.com/tkcrm/pgxgen/pkg/logger"
 )
 
 // version is set with -ldflags "-X main.version=<tag>" by GoReleaser and the
@@ -15,11 +15,10 @@ import (
 var version = ""
 
 func main() {
-	l := logger.New()
-
 	app := pgxcli.NewApp(resolveVersion(version))
 	if err := app.Run(context.Background(), os.Args); err != nil {
-		l.Fatalf("error: %s", err)
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
 	}
 }
 

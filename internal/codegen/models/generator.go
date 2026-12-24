@@ -141,7 +141,7 @@ func renderModelsRaw(
 	}
 
 	// Collect imports from the rendered body
-	importsNeeded := collectImports(body.String(), sqlcOverrides)
+	importsNeeded := collectImports(body.String(), mapOpts.SqlPackage, sqlcOverrides)
 
 	// Build final output with imports
 	var buf bytes.Buffer
@@ -176,12 +176,15 @@ var knownTypeImports = map[string]string{
 }
 
 // collectImports scans rendered Go code for type references and returns needed imports.
-func collectImports(code string, sqlcOverrides *config.SqlcOverridesConfig) map[string]struct{} {
+func collectImports(code, sqlPackage string, sqlcOverrides *config.SqlcOverridesConfig) map[string]struct{} {
 	imports := make(map[string]struct{})
 
 	// Check known types
 	for prefix, importPath := range knownTypeImports {
 		if strings.Contains(code, prefix) {
+			if prefix == "pgtype." && sqlPackage == "pgx/v4" {
+				importPath = "github.com/jackc/pgtype"
+			}
 			imports[importPath] = struct{}{}
 		}
 	}
