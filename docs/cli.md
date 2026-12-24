@@ -164,17 +164,30 @@ return status 1 and can leave earlier files updated.
 
 ## Migrate a v1 config
 
+Every v0.6.x release supports `pgxgen migrate`. No final converter version
+or removal date is planned. Retirement would require a separate announcement.
+Maintaining the v1 mappings and regression tests lets older projects upgrade
+directly, while `validate`, `generate` and `watch` use only v2.
+
+Choose an unused filename beside the original config for the preview.
+
 ```sh
 pgxgen migrate --sqlc-config sqlc.yaml > new.yaml
 pgxgen --config new.yaml validate
 ```
 
-Preview writes one v2 YAML document to standard output. Save it next to
-the original config so that relative paths still resolve. Use a different
-filename because shell redirection truncates the destination before pgxgen
-runs. Diagnostics go to standard error.
+Preview writes one v2 YAML document to standard output. Diagnostics go to
+standard error. Keeping both files together preserves relative paths.
+Shell redirection truncates the destination before pgxgen runs.
 
-After reviewing the preview, migrate the original file.
+Compare the preview with the v1 file. The converter skips legacy sections
+such as `gen_models`, `gen_keystone_models` and `gen_typescript_from_structs`.
+It also ignores `sqlc[].models.replace_sqlc_nullable_types`. Review your
+model customizations and nullable types. Try generation in a copy of your
+project and check the generated API before switching.
+
+After reviewing the preview, migrate the original file. The command reads
+v1 again, so apply any manual adjustments to the new v2 file before generation.
 
 ```sh
 pgxgen migrate --in-place --sqlc-config sqlc.yaml
@@ -197,21 +210,31 @@ entries use one schema, set each table's v1 `crud.tables.<table>.output_dir`
 to the matching `queries` directory. Entries for the same schema must agree
 on the engine, Go defaults and overrides. Separate output packages can have
 different `query_parameter_limit` values. Migration stops before backup on
-invalid or ambiguous inputs and settings that v2 cannot represent, such as
-a Go package name different from its output directory name.
+ambiguous matches and unsupported sqlc settings, such as a Go package
+name different from its output directory name.
 
 Use `--in-place` on the original file. If you use a symlink, pass the path
 to its target. pgxgen checks the converted settings, saves the exact v1 bytes
 as `pgxgen.yaml.v1.bak`, then replaces the original with a temporary file
-from the same directory. A repeat run reports version 2 and leaves both
-files untouched. An existing backup always blocks in-place migration.
+from the same directory. With `--config`, the backup uses the selected file's
+path plus `.v1.bak`. A repeat run reports version 2 and leaves both files
+untouched. An existing backup always blocks in-place migration.
+
+### Recover the v1 project
 
 If replacement fails, the original and the completed backup remain. Compare
 them and move the backup to a safe location before retrying. To roll back a
-successful migration, save any changes to the v2 file elsewhere, then copy
-the backup over the config. Check the regenerated project before retiring
-the old sqlc config. See [release notes](https://github.com/tkcrm/pgxgen/releases)
-for API changes between versions.
+successful migration, save any v2 edits elsewhere and restore the original.
+
+```sh
+cp pgxgen.yaml.v1.bak pgxgen.yaml
+cmp pgxgen.yaml.v1.bak pgxgen.yaml
+```
+
+The backup covers only the pgxgen config. Keep your old sqlc config and
+restore any generated files separately from version control. To generate
+from v1 again, use your previous toolchain. See the
+[release notes](https://github.com/tkcrm/pgxgen/releases) for API changes.
 
 ## Version and updates
 

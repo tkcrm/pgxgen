@@ -38,11 +38,10 @@ func decodeV2Config(path string, data []byte) (*V2Config, error) {
 	switch vd.Version {
 	case "2":
 		// proceed with v2 parsing
-	case "1", "":
-		return nil, fmt.Errorf(
-			"config version %q detected. Run 'pgxgen migrate' to upgrade to v2",
-			vd.Version,
-		)
+	case "1":
+		return nil, fmt.Errorf("%s: config version 1 requires conversion to v2. See 'pgxgen migrate --help' for preview and backup options. %s", path, V1MigrationSupport)
+	case "":
+		return nil, fmt.Errorf("%s: missing config version. Set version to \"2\" for v2, or see 'pgxgen migrate --help' for legacy configs. %s", path, V1MigrationSupport)
 	default:
 		return nil, fmt.Errorf("unsupported config version: %s", vd.Version)
 	}

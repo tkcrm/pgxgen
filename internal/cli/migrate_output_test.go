@@ -82,3 +82,92 @@ func TestMigrateOutputFailure(t *testing.T) {
 	require.Empty(t, stdout.String())
 	require.Empty(t, stderr.String())
 }
+
+func TestV1MigrationGuidance(t *testing.T) {
+	var help, diagnostics bytes.Buffer
+	path := migrationFile(t, legacyConfig)
+	require.NoError(t, runMigration(t, path, &help, &diagnostics, "--help"))
+	for _, text := range []string{"v0.6.x", "No removal", "standard output", "--in-place", ".v1.bak", "validate"} {
+		require.Contains(t, help.String(), text)
+	}
+	require.Empty(t, diagnostics.String())
+	for _, input := range []string{legacyConfig, "sqlc: [{schema_dir: migrations}]"} {
+		file := migrationFile(t, input)
+		err := runProject(t, file, "validate")
+		require.ErrorContains(t, err, file)
+		require.ErrorContains(t, err, "pgxgen migrate --help")
+		require.ErrorContains(t, err, "v0.6.x")
+		require.Equal(t, input, readMigrationFile(t, file))
+	}
+}
+
+func TestV1ProjectUpgrade(t *testing.T) {
+	// Adapt the v0.3.14 README's models.move and CRUD example to the
+	// repository's PostgreSQL authors fixture and a matching sqlc source.
+	const source = `version: "1"
+sqlc:
+  - schema_dir: sql/migrations
+    models:
+      move:
+        output_dir: internal/models
+        output_file_name: models_gen.go
+        package_name: models
+        package_path: github.com/company/project/internal/models
+    crud:
+      tables:
+        authors:
+          output_dir: sql/queries/authors
+          primary_column: id
+          methods:
+            get: {name: GetAuthorByID}
+            delete: {}
+    constants:
+      tables:
+        authors:
+          output_dir: internal/store
+          include_column_names: true
+`
+	const sqlc = `version: "2"
+sql:
+  - schema: sql/migrations
+    queries: sql/queries/authors
+    engine: postgresql
+    gen:
+      go: {sql_package: pgx/v5, out: internal/store, emit_interface: true}
+`
+	path := migrationFile(t, source)
+	root := filepath.Dir(path)
+	db := filepath.Join(root, "sql", "migrations")
+	require.NoError(t, os.MkdirAll(db, 0o700))
+	const migration = "000001_init_ddl.up.sql"
+	ddl, err := os.ReadFile(filepath.Join("..", "..", "testdata", "sql", "migrations", "postgres", migration))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(db, migration), ddl, 0o600))
+	sqlcPath := filepath.Join(root, "sqlc.yaml")
+	require.NoError(t, os.WriteFile(sqlcPath, []byte(sqlc), 0o600))
+
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, runMigration(t, path, &stdout, &stderr))
+	preview := filepath.Join(root, "new.yaml")
+	require.NoError(t, os.WriteFile(preview, stdout.Bytes(), 0o600))
+	require.NoError(t, runProject(t, preview, "validate"))
+	require.Equal(t, source, readMigrationFile(t, path))
+	require.NoFileExists(t, path+".v1.bak")
+
+	require.NoError(t, migrateFile(t, path))
+	require.Equal(t, stdout.String(), readMigrationFile(t, path))
+	require.Equal(t, source, readMigrationFile(t, path+".v1.bak"))
+	require.NoError(t, runProject(t, path, "validate"))
+	require.NoError(t, cli.NewApp("test").Run(t.Context(), []string{"pgxgen", "--config", path, "generate"}))
+	require.Contains(t, readMigrationFile(t, filepath.Join(root, "internal", "store", "querier.go")), "GetAuthorByID")
+	require.FileExists(t, filepath.Join(root, "internal", "models", "models_gen.go"))
+	require.Contains(t, readMigrationFile(t, filepath.Join(root, "internal", "store", "constants_gen.go")), "ColumnAuthorsID")
+
+	// Restoring v1 leaves the completed backup in place, so an accidental
+	// second conversion cannot overwrite the recovery copy.
+	require.NoError(t, os.WriteFile(path, []byte(readMigrationFile(t, path+".v1.bak")), 0o600))
+	require.ErrorIs(t, migrateFile(t, path), os.ErrExist)
+	require.Equal(t, source, readMigrationFile(t, path))
+	require.Equal(t, source, readMigrationFile(t, path+".v1.bak"))
+	require.Equal(t, sqlc, readMigrationFile(t, sqlcPath))
+}
