@@ -74,13 +74,6 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 	// Get installation directory
 	installDir := filepath.Dir(exePath)
 
-	// Create temporary directory for download
-	tempDir, err := os.MkdirTemp("", "pgxgen-update")
-	if err != nil {
-		return fmt.Errorf("failed to create temp directory: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tempDir) }()
-
 	// Determine platform and architecture
 	platform := runtime.GOOS
 	arch := runtime.GOARCH
@@ -103,10 +96,26 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 	}
 
 	l.Infof("Found asset download URL: %s", downloadURL)
-
-	// Download archive
 	l.Info("Downloading archive...")
-	downloadResp, err := http.Get(downloadURL)
+
+	if err := installRelease(http.DefaultClient, installDir, dirName, downloadURL); err != nil {
+		return err
+	}
+
+	l.Infof("Update complete: %s -> %s", currentVersion, latestRelease.TagName)
+	return nil
+}
+
+func installRelease(client *http.Client, installDir, dirName, downloadURL string) error {
+	// Stage beside the executable so the final rename stays on one filesystem
+	// even when the system temp directory is a separate mount.
+	tempDir, err := os.MkdirTemp(installDir, ".pgxgen-update-*")
+	if err != nil {
+		return fmt.Errorf("failed to create update directory in %s: %w", installDir, err)
+	}
+	defer func() { _ = os.RemoveAll(tempDir) }()
+
+	downloadResp, err := client.Get(downloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download new version: %w", err)
 	}
@@ -117,7 +126,7 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 	}
 
 	// Save archive
-	archivePath := filepath.Join(tempDir, assetName)
+	archivePath := filepath.Join(tempDir, "release.tar.gz")
 	archiveFile, err := os.Create(archivePath)
 	if err != nil {
 		return fmt.Errorf("failed to create archive file: %w", err)
@@ -136,7 +145,7 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 
 	// Find extracted binary
 	binaryName := "pgxgen"
-	if platform == "windows" {
+	if runtime.GOOS == "windows" {
 		binaryName += ".exe"
 	}
 	newBinaryPath := filepath.Join(tempDir, dirName, binaryName)
@@ -152,17 +161,11 @@ func CheckAndUpdateVersion(ctx context.Context, l logger.Logger, currentVersion 
 	}
 
 	// Replace old binary with new one
-	oldBinaryPath := filepath.Join(installDir, "pgxgen")
-	if platform == "windows" {
-		oldBinaryPath += ".exe"
-	}
+	oldBinaryPath := filepath.Join(installDir, binaryName)
 
 	if err := os.Rename(newBinaryPath, oldBinaryPath); err != nil {
 		return fmt.Errorf("failed to replace binary: %w", err)
 	}
-
-	// Update message about successful update
-	l.Infof("Update complete: %s -> %s", currentVersion, latestRelease.TagName)
 
 	return nil
 }
