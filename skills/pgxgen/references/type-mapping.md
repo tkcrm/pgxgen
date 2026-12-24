@@ -42,6 +42,23 @@ sqlc defaults. Custom tags apply to non-nullable columns. For a specific
 column, set `go_struct_tag` in `sqlc.overrides.columns`.
 `include_struct_comments` adds a Swagger `@name` comment.
 
+## SQLite views after column renames
+
+SQLite updates dependent views when you rename a column. sqlc retains the
+original field names in its view models. If a rename changes a shared view
+model, pgxgen stops and identifies the view. Recreate it in your migrations
+so both generators see the new names.
+
+```sql
+ALTER TABLE users RENAME COLUMN name TO display_name;
+DROP VIEW roster;
+CREATE VIEW roster AS SELECT id, display_name FROM users;
+```
+
+An explicit alias such as `name AS title` can keep a view field stable.
+For complex views with joins, nested queries, grouping or ordering, drop the
+dependent views before the rename and recreate them afterwards.
+
 ## Names and enums
 
 The lowercase word `id` becomes `ID`. For example, `user_id` becomes `UserID`,

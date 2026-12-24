@@ -32,16 +32,19 @@ type Table struct {
 
 // View represents a database view.
 type View struct {
-	Name    string
-	Schema  string
-	Columns []*Column
-	Comment string
-	Query   string // the SELECT statement defining the view
+	Name            string
+	Schema          string
+	Columns         []*Column
+	Comment         string
+	Query           string   // the SELECT statement defining the view
+	ExplicitColumns []string // names supplied in CREATE VIEW ... (names) AS ...
+	SQLCColumns     []string // original names retained by sqlc across SQLite column renames
 }
 
 // Column represents a column in a database table.
 type Column struct {
 	Name       string
+	SQLCName   string // sqlc identifier when its normalization differs from Name
 	Type       string // raw SQL type name, e.g. "UUID", "VARCHAR(255)", "TIMESTAMP"
 	FullType   string // full SQL type with modifiers, e.g. "character varying(255)", "uuid"
 	NotNull    bool
@@ -64,6 +67,8 @@ type PrimaryKey struct {
 type Index struct {
 	Name        string
 	Columns     []string
+	Expressions map[int]bool   // positions in Columns containing SQL expressions
+	Modifiers   map[int]string // optional COLLATE and order by position
 	IsUnique    bool
 	Where       string // partial index predicate, raw SQL
 	IfNotExists bool
