@@ -117,7 +117,10 @@ does not clear an inherited limit or returning clause. Set these options
 only on the tables that need them if they vary across tables.
 
 **Specify a primary column or an explicit filter for updates and deletes.**
-Omitting both can produce a write that affects every row.
+pgxgen rejects unfiltered writes, including soft deletes, after merging
+defaults. To authorize a write to every row, set `allow_all_rows: true` on
+the individual table's `update` or `delete` method. The option is unavailable
+in `defaults`.
 
 For a PostgreSQL table outside the default schema, use a key like
 `shop.orders`. Create the schema in the migrations before creating its tables.

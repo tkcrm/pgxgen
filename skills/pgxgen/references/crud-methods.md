@@ -50,10 +50,35 @@ produces `GetShopOrder` and `FindShopOrders`.
 
 ## Writes
 
-**Set `primary_column` or explicit filters for updates and deletes.**
-Without either, a write can affect every row. The configured primary column
-adds an equality parameter to `get`, `update` and `delete`. It does not
-automatically exclude that column from the update list.
+**Every update and delete, including soft delete, needs a filter by default.**
+Set `primary_column` on the table, or add `where` or `where_additional` to the
+method. The primary column adds an equality parameter to `get`, `update` and
+`delete`. It remains in the update list unless you skip it.
+
+pgxgen checks all schemas after merging method defaults and before writing
+files. An empty `where: {}` or `where_additional: []` clears the corresponding
+inherited filter. A blank column name or whitespace-only condition is invalid.
+Read methods do not require a filter.
+
+To deliberately generate a method that deletes every row, opt in on that
+table's method.
+
+```yaml
+tables:
+  staging_events:
+    crud:
+      methods:
+        delete: { name: DeleteAllStagingEvents, allow_all_rows: true }
+```
+
+Only table-level `update` and `delete` accept `allow_all_rows`. It cannot be
+set in `defaults` and leaves existing filters in place. Generation writes SQL.
+Calling the generated method executes it.
+
+The check confirms a filter is configured. A raw condition such as `1=1`
+still matches every row. Custom CRUD templates must render `{{ .WhereClause }}`
+for writes. pgxgen checks their configuration but does not inspect the
+rendered SQL, handwritten queries or `custom_queries` for selectivity.
 
 - Use `skip_columns` for database-generated values or immutable fields.
 - `column_values` injects fixed SQL expressions. Quote SQL strings inside YAML,
