@@ -3,7 +3,7 @@ package sqlparser
 import (
 	"strings"
 
-	pg "github.com/pganalyze/pg_query_go/v6"
+	pg "github.com/sqlc-dev/oliphant"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 )
 

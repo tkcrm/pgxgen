@@ -23,12 +23,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # GoReleaser together with the C cross toolchains that the cgo build needs.
+  # GoReleaser and the C cross-compilers used for release builds.
   # Dependabot does not track this tag; take the newest from
   # https://github.com/goreleaser/goreleaser-cross/pkgs/container/goreleaser-cross
   # The Go inside it may be older than the toolchain line in go.mod: Go then
   # downloads that toolchain itself, so the binaries use the go.mod version.
-  GORELEASER_CROSS_IMAGE: ghcr.io/goreleaser/goreleaser-cross:v1.27.3-4
+  GORELEASER_CROSS_IMAGE: ghcr.io/goreleaser/goreleaser-cross:v1.27.3-8
 
 jobs:
   release:

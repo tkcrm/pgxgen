@@ -1,7 +1,7 @@
 # pgxgen
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/tkcrm/pgxgen.svg)](https://pkg.go.dev/github.com/tkcrm/pgxgen)
-[![Go Version](https://img.shields.io/badge/go-1.26-blue)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/go-1.27-blue)](https://go.dev/)
 [![Go Report Card](https://goreportcard.com/badge/github.com/tkcrm/pgxgen)](https://goreportcard.com/report/github.com/tkcrm/pgxgen)
 [![License](https://img.shields.io/github/license/tkcrm/pgxgen)](LICENSE)
 
@@ -38,7 +38,7 @@ brew trust --tap tkcrm/tap
 brew install tkcrm/tap/pgxgen
 ```
 
-Go (pg_query is a C library, so this needs cgo and a C compiler):
+Go 1.27.3 or later (cgo is optional):
 
 ```bash
 go install github.com/tkcrm/pgxgen/cmd/pgxgen@latest
@@ -375,8 +375,8 @@ git tag v0.5.13 && git push origin v0.5.13
 ```
 
 The [Release](.github/workflows/release.yml) workflow tests the tag, builds the
-binaries with GoReleaser in `goreleaser-cross` (the build needs cgo for every
-target), publishes the GitHub release with a grouped changelog, and opens the
+binaries with GoReleaser in `goreleaser-cross`, publishes the GitHub release
+with a grouped changelog, and opens the
 version bump in [tkcrm/homebrew-tap](https://github.com/tkcrm/homebrew-tap).
 There `brew test-bot` builds the bottles and `brew pr-pull` publishes them
 without further steps.

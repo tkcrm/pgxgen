@@ -5,7 +5,7 @@
 ```bash
 brew trust --tap tkcrm/tap
 brew install tkcrm/tap/pgxgen
-# or, with cgo and a C compiler:
+# or, with Go 1.27.3 or later:
 go install github.com/tkcrm/pgxgen/cmd/pgxgen@latest
 ```
 

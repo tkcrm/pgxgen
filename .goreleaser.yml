@@ -2,10 +2,8 @@ version: 2
 
 project_name: pgxgen
 
-# pg_query_go wraps the C libpg_query, so every target is built with cgo. The
-# release runs inside ghcr.io/goreleaser/goreleaser-cross (see
-# .github/workflows/release.yml), which carries a C cross toolchain for each
-# target below; CC names the one to use.
+# Release builds enable cgo on every target. The goreleaser-cross image in
+# .github/workflows/release.yml provides the cross-compilers selected by CC.
 #
 # MACOSX_DEPLOYMENT_TARGET: osxcross otherwise records macOS 10.13 as the
 # minimum, and its linker then leaves __DATA_CONST without SG_READ_ONLY, which

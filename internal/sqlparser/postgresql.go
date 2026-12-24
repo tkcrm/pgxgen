@@ -5,9 +5,8 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 
-	pg "github.com/pganalyze/pg_query_go/v6"
+	pg "github.com/sqlc-dev/oliphant"
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 )
 
@@ -1018,25 +1017,12 @@ func (p *postgresParser) findColumn(cat *catalog.Catalog, tableName, colName str
 	return nil
 }
 
-// pgParseTreeVersion is the parse tree version of the linked libpg_query.
-// pg.Deparse rejects trees whose Version differs from it (pg_query_go
-// v6.2.5+), so synthetic trees built for deparsing must carry it. The
-// library exports no constant, so take it from a real parse.
-var pgParseTreeVersion = sync.OnceValue(func() int32 {
-	res, err := pg.Parse("SELECT 1")
-	if err != nil {
-		return 0
-	}
-	return res.GetVersion()
-})
-
 // deparseViewQuery converts a view's query AST node back to SQL text.
 func deparseViewQuery(node *pg.Node) string {
 	if node == nil {
 		return ""
 	}
 	tree := &pg.ParseResult{
-		Version: pgParseTreeVersion(),
 		Stmts: []*pg.RawStmt{
 			{Stmt: node},
 		},
@@ -1054,7 +1040,7 @@ func deparseTypeName(tn *pg.TypeName) string {
 	if tn == nil {
 		return ""
 	}
-	// Build a synthetic "SELECT NULL::<type>" and deparse, then extract the type part.
+	// Deparse a synthetic CREATE TABLE and extract the column type.
 	colDef := &pg.ColumnDef{
 		Colname:  "_",
 		TypeName: tn,
@@ -1066,7 +1052,6 @@ func deparseTypeName(tn *pg.TypeName) string {
 		},
 	}
 	tree := &pg.ParseResult{
-		Version: pgParseTreeVersion(),
 		Stmts: []*pg.RawStmt{
 			{Stmt: &pg.Node{Node: &pg.Node_CreateStmt{CreateStmt: createStmt}}},
 		},
@@ -1093,12 +1078,12 @@ func deparseExpr(node *pg.Node) string {
 		return ""
 	}
 	selectStmt := &pg.SelectStmt{
+		Op: pg.SetOperation_SETOP_NONE,
 		TargetList: []*pg.Node{
 			{Node: &pg.Node_ResTarget{ResTarget: &pg.ResTarget{Val: node}}},
 		},
 	}
 	tree := &pg.ParseResult{
-		Version: pgParseTreeVersion(),
 		Stmts: []*pg.RawStmt{
 			{Stmt: &pg.Node{Node: &pg.Node_SelectStmt{SelectStmt: selectStmt}}},
 		},
