@@ -14,7 +14,7 @@ import (
 func (p *postgresParser) resolvePostgresExpression(
 	cat *catalog.Catalog,
 	node *pg.Node,
-	fromTables map[string]string,
+	fromTables *viewSources,
 ) *catalog.Column {
 	if node == nil {
 		return unknownPostgresExpression()
@@ -22,9 +22,9 @@ func (p *postgresParser) resolvePostgresExpression(
 
 	switch n := node.Node.(type) {
 	case *pg.Node_ColumnRef:
-		tableName, columnName := p.extractColumnRef(n.ColumnRef)
-		if col := p.findColumn(cat, tableName, columnName, fromTables); col != nil {
-			return clonePostgresExpression(col)
+		schema, tableName, columnName := p.extractColumnRef(n.ColumnRef)
+		if col := fromTables.column(schema, tableName, columnName); col != nil {
+			return col
 		}
 	case *pg.Node_TypeCast:
 		if n.TypeCast.TypeName == nil {
@@ -43,7 +43,7 @@ func (p *postgresParser) resolvePostgresExpression(
 			return col
 		}
 	case *pg.Node_SubLink:
-		return p.resolvePostgresScalarSubquery(cat, n.SubLink)
+		return p.resolvePostgresScalarSubquery(cat, n.SubLink, fromTables)
 	case *pg.Node_CoalesceExpr:
 		return p.resolvePostgresCommonType(cat, n.CoalesceExpr.Args, fromTables, true)
 	case *pg.Node_MinMaxExpr:
@@ -66,7 +66,7 @@ func (p *postgresParser) resolvePostgresExpression(
 func (p *postgresParser) resolvePostgresBuiltinFunction(
 	cat *catalog.Catalog,
 	call *pg.FuncCall,
-	fromTables map[string]string,
+	fromTables *viewSources,
 ) *catalog.Column {
 	name, builtin := postgresBuiltinFunctionName(call.Funcname)
 	if !builtin {
@@ -187,7 +187,7 @@ func (p *postgresParser) resolvePostgresBuiltinFunction(
 	return nil
 }
 
-func (p *postgresParser) resolvePostgresScalarSubquery(cat *catalog.Catalog, link *pg.SubLink) *catalog.Column {
+func (p *postgresParser) resolvePostgresScalarSubquery(cat *catalog.Catalog, link *pg.SubLink, outer *viewSources) *catalog.Column {
 	if link == nil || link.Subselect == nil {
 		return unknownPostgresExpression()
 	}
@@ -201,7 +201,9 @@ func (p *postgresParser) resolvePostgresScalarSubquery(cat *catalog.Catalog, lin
 	}
 
 	sel := selNode.SelectStmt
-	col := p.resolvePostgresExpression(cat, target.ResTarget.Val, p.extractFromTables(sel))
+	sources := p.extractFromTables(cat, sel)
+	sources.outer = outer
+	col := p.resolvePostgresExpression(cat, target.ResTarget.Val, sources)
 	if !postgresScalarSubqueryGuaranteedRow(sel, target.ResTarget.Val) {
 		col.NotNull = false
 	}
@@ -240,7 +242,7 @@ func postgresAggregateFunction(name string) bool {
 func (p *postgresParser) resolvePostgresCommonType(
 	cat *catalog.Catalog,
 	nodes []*pg.Node,
-	fromTables map[string]string,
+	fromTables *viewSources,
 	notNullIfAny bool,
 ) *catalog.Column {
 	result := unknownPostgresExpression()

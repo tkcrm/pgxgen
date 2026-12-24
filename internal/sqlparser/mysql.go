@@ -348,200 +348,79 @@ func (p *mysqlParser) handleCreateView(cat *catalog.Catalog, n *pcast.CreateView
 	query := mysqlRestoreNode(n.Select)
 
 	// Resolve columns
-	columns := p.resolveViewColumns(cat, n, schemaName)
+	var names []string
+	for _, name := range n.Cols {
+		names = append(names, name.String())
+	}
+	columns := viewNames(p.resolveViewColumns(cat, n), names)
 
 	schema.Views = append(schema.Views, &catalog.View{
-		Name:    viewName,
-		Schema:  schemaName,
-		Columns: columns,
-		Query:   query,
+		Name:            viewName,
+		Schema:          schemaName,
+		Columns:         columns,
+		Query:           query,
+		ExplicitColumns: names,
 	})
 }
 
-func (p *mysqlParser) resolveViewColumns(cat *catalog.Catalog, n *pcast.CreateViewStmt, schemaName string) []*catalog.Column {
+func (p *mysqlParser) resolveViewColumns(cat *catalog.Catalog, n *pcast.CreateViewStmt) []*catalog.Column {
 	sel, ok := n.Select.(*pcast.SelectStmt)
-	if !ok {
+	if !ok || sel.Fields == nil {
 		return nil
 	}
-
-	// Collect FROM tables
-	fromTables := p.extractFromTables(sel)
+	sources := newViewSources("mysql")
+	if sel.From != nil && sel.From.TableRefs != nil {
+		sources = mysqlViewRange(cat, sel.From.TableRefs)
+	}
 
 	var columns []*catalog.Column
-	if sel.Fields == nil {
-		return nil
-	}
-
-	for i, field := range sel.Fields.Fields {
-		// Handle SELECT *
-		if field.WildCard != nil {
-			tableName := field.WildCard.Table.String()
-			expanded := p.expandMysqlStar(cat, tableName, fromTables)
-			columns = append(columns, expanded...)
+	for _, field := range sel.Fields.Fields {
+		if star := field.WildCard; star != nil {
+			columns = append(columns, sources.expand(star.Schema.String(), star.Table.String())...)
 			continue
 		}
-
-		colName := field.AsName.String()
-		colType := "any"
-
-		// Use explicit view column name if provided
-		if i < len(n.Cols) {
-			colName = n.Cols[i].String()
-		}
-
-		// Try to resolve from ColumnNameExpr
+		col := &catalog.Column{Type: "any"}
 		if cne, ok := field.Expr.(*pcast.ColumnNameExpr); ok && cne.Name != nil {
-			if colName == "" {
-				colName = cne.Name.Name.String()
+			ref := cne.Name
+			if source := sources.column(ref.Schema.String(), ref.Table.String(), ref.Name.String()); source != nil {
+				col = source
 			}
-			refTable := cne.Name.Table.String()
-			if resolved := p.findMysqlColumnType(cat, refTable, cne.Name.Name.String(), fromTables); resolved != "" {
-				colType = resolved
-			}
-		} else if colName == "" {
-			colName = fmt.Sprintf("column%d", i+1)
+			col.Name = ref.Name.String()
 		}
-
-		columns = append(columns, &catalog.Column{
-			Name: colName,
-			Type: colType,
-		})
-	}
-
-	return columns
-}
-
-func (p *mysqlParser) extractFromTables(sel *pcast.SelectStmt) map[string]string {
-	tables := make(map[string]string)
-	if sel.From == nil {
-		return tables
-	}
-	p.collectTableSources(sel.From.TableRefs, tables)
-	return tables
-}
-
-func (p *mysqlParser) collectTableSources(join *pcast.Join, tables map[string]string) {
-	if join == nil {
-		return
-	}
-	if join.Left != nil {
-		if ts, ok := join.Left.(*pcast.TableSource); ok {
-			p.addTableSource(ts, tables)
-		} else if j, ok := join.Left.(*pcast.Join); ok {
-			p.collectTableSources(j, tables)
+		if alias := field.AsName.String(); alias != "" {
+			col.Name = alias
+			col.SQLCName = ""
 		}
-	}
-	if join.Right != nil {
-		if ts, ok := join.Right.(*pcast.TableSource); ok {
-			p.addTableSource(ts, tables)
-		} else if j, ok := join.Right.(*pcast.Join); ok {
-			p.collectTableSources(j, tables)
+		if col.Name == "" {
+			col.Name = fmt.Sprintf("column%d", len(columns)+1)
 		}
-	}
-}
-
-func (p *mysqlParser) addTableSource(ts *pcast.TableSource, tables map[string]string) {
-	if ts == nil || ts.Source == nil {
-		return
-	}
-	tn, ok := ts.Source.(*pcast.TableName)
-	if !ok {
-		return
-	}
-	name := tn.Name.String()
-	alias := name
-	if ts.AsName.String() != "" {
-		alias = ts.AsName.String()
-	}
-	tables[alias] = name
-}
-
-func (p *mysqlParser) expandMysqlStar(cat *catalog.Catalog, tableName string, fromTables map[string]string) []*catalog.Column {
-	var columns []*catalog.Column
-
-	if tableName != "" {
-		realName := tableName
-		if real, ok := fromTables[tableName]; ok {
-			realName = real
-		}
-		if cols := p.findTableOrViewColumns(cat, realName); cols != nil {
-			for _, col := range cols {
-				columns = append(columns, &catalog.Column{
-					Name:       col.Name,
-					Type:       col.Type,
-					NotNull:    col.NotNull,
-					IsUnsigned: col.IsUnsigned,
-				})
-			}
-		}
-		return columns
-	}
-
-	for _, realName := range fromTables {
-		if cols := p.findTableOrViewColumns(cat, realName); cols != nil {
-			for _, col := range cols {
-				columns = append(columns, &catalog.Column{
-					Name:       col.Name,
-					Type:       col.Type,
-					NotNull:    col.NotNull,
-					IsUnsigned: col.IsUnsigned,
-				})
-			}
-		}
+		columns = append(columns, col)
 	}
 	return columns
 }
 
-func (p *mysqlParser) findMysqlColumnType(cat *catalog.Catalog, tableName, colName string, fromTables map[string]string) string {
-	if colName == "" {
-		return ""
+func mysqlViewRange(cat *catalog.Catalog, node pcast.ResultSetNode) *viewSources {
+	switch n := node.(type) {
+	case *pcast.Join:
+		left := mysqlViewRange(cat, n.Left)
+		right := mysqlViewRange(cat, n.Right)
+		using := make([]string, 0, len(n.Using))
+		for _, c := range n.Using {
+			using = append(using, c.Name.String())
+		}
+		left.join(right, using, n.NaturalJoin,
+			n.Tp == pcast.RightJoin || n.Tp == pcast.FullJoin,
+			n.Tp == pcast.LeftJoin || n.Tp == pcast.FullJoin)
+		return left
+	case *pcast.TableSource:
+		if table, ok := n.Source.(*pcast.TableName); ok {
+			return viewRelation("mysql", cat, table.Schema.String(), table.Name.String(), n.AsName.String())
+		}
+		return mysqlViewRange(cat, n.Source)
+	case *pcast.TableName:
+		return viewRelation("mysql", cat, n.Schema.String(), n.Name.String(), "")
 	}
-
-	if tableName != "" {
-		if real, ok := fromTables[tableName]; ok {
-			tableName = real
-		}
-	}
-
-	for _, s := range cat.Schemas {
-		for _, t := range s.Tables {
-			if tableName != "" && !strings.EqualFold(t.Name, tableName) {
-				continue
-			}
-			for _, c := range t.Columns {
-				if strings.EqualFold(c.Name, colName) {
-					return c.Type
-				}
-			}
-		}
-		for _, v := range s.Views {
-			if tableName != "" && !strings.EqualFold(v.Name, tableName) {
-				continue
-			}
-			for _, c := range v.Columns {
-				if strings.EqualFold(c.Name, colName) {
-					return c.Type
-				}
-			}
-		}
-	}
-	return ""
-}
-
-func (p *mysqlParser) findTableOrViewColumns(cat *catalog.Catalog, name string) []*catalog.Column {
-	for _, s := range cat.Schemas {
-		for _, t := range s.Tables {
-			if strings.EqualFold(t.Name, name) {
-				return t.Columns
-			}
-		}
-		for _, v := range s.Views {
-			if strings.EqualFold(v.Name, name) {
-				return v.Columns
-			}
-		}
-	}
-	return nil
+	return newViewSources("mysql")
 }
 
 func (p *mysqlParser) handleDropView(cat *catalog.Catalog, n *pcast.DropTableStmt) {

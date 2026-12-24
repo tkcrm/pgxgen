@@ -706,13 +706,15 @@ func (p *postgresParser) handleCreateView(cat *catalog.Catalog, n *pg.ViewStmt) 
 	query := deparseViewQuery(n.Query)
 
 	// Resolve columns from the SELECT statement
-	columns := p.resolveViewColumns(cat, n)
+	names := pgViewNames(n.Aliases)
+	columns := viewNames(p.resolveViewColumns(cat, n), names)
 
 	schema.Views = append(schema.Views, &catalog.View{
-		Name:    viewName,
-		Schema:  schemaName,
-		Columns: columns,
-		Query:   query,
+		Name:            viewName,
+		Schema:          schemaName,
+		Columns:         columns,
+		Query:           query,
+		ExplicitColumns: names,
 	})
 }
 
@@ -728,7 +730,7 @@ func (p *postgresParser) resolveViewColumns(cat *catalog.Catalog, n *pg.ViewStmt
 	}
 
 	// Collect FROM tables for column type resolution
-	fromTables := p.extractFromTables(sel.SelectStmt)
+	fromTables := p.extractFromTables(cat, sel.SelectStmt)
 
 	var columns []*catalog.Column
 	for i, target := range sel.SelectStmt.TargetList {
@@ -741,7 +743,8 @@ func (p *postgresParser) resolveViewColumns(cat *catalog.Catalog, n *pg.ViewStmt
 		if rt.ResTarget.Val != nil {
 			if colRef, ok := rt.ResTarget.Val.Node.(*pg.Node_ColumnRef); ok {
 				if p.isStarRef(colRef.ColumnRef) {
-					expanded := p.expandStar(cat, colRef.ColumnRef, fromTables)
+					schema, table, _ := p.extractColumnRef(colRef.ColumnRef)
+					expanded := fromTables.expand(schema, table)
 					columns = append(columns, expanded...)
 					continue
 				}
@@ -751,16 +754,11 @@ func (p *postgresParser) resolveViewColumns(cat *catalog.Catalog, n *pg.ViewStmt
 		colName := rt.ResTarget.Name // AS alias
 		col := &catalog.Column{Type: "any", FullType: "any"}
 
-		// Use explicit alias name if provided
-		if i < len(n.Aliases) {
-			colName = pgStringVal(n.Aliases[i])
-		}
-
 		// Resolve the expression type from columns, casts, built-in functions,
 		// scalar subqueries, and other expressions understood by PostgreSQL.
 		if rt.ResTarget.Val != nil {
 			if colRef, ok := rt.ResTarget.Val.Node.(*pg.Node_ColumnRef); ok {
-				_, refCol := p.extractColumnRef(colRef.ColumnRef)
+				_, _, refCol := p.extractColumnRef(colRef.ColumnRef)
 				if colName == "" {
 					colName = refCol
 				}
@@ -784,34 +782,46 @@ func (p *postgresParser) resolveViewColumns(cat *catalog.Catalog, n *pg.ViewStmt
 	return columns
 }
 
-// extractFromTables extracts table names and aliases from a SELECT's FROM clause.
-// Recursively walks JoinExpr nodes to handle JOINs.
-func (p *postgresParser) extractFromTables(sel *pg.SelectStmt) map[string]string {
-	tables := make(map[string]string)
-	for _, from := range sel.FromClause {
-		p.collectRangeVars(from, tables)
+func pgViewNames(nodes []*pg.Node) []string {
+	if len(nodes) == 0 {
+		return nil
 	}
-	return tables
+	names := make([]string, len(nodes))
+	for i, node := range nodes {
+		names[i] = pgStringVal(node)
+	}
+	return names
 }
 
-// collectRangeVars recursively walks AST nodes to find all RangeVar references,
-// including those inside JoinExpr (JOIN ... ON ...).
-func (p *postgresParser) collectRangeVars(node *pg.Node, tables map[string]string) {
-	if node == nil {
-		return
+func (p *postgresParser) extractFromTables(cat *catalog.Catalog, sel *pg.SelectStmt) *viewSources {
+	sources := newViewSources("postgresql")
+	for _, node := range sel.FromClause {
+		sources.join(p.collectRangeVars(cat, node), nil, false, false, false)
 	}
-	switch n := node.Node.(type) {
-	case *pg.Node_RangeVar:
-		name := n.RangeVar.Relname
-		alias := name
-		if n.RangeVar.Alias != nil && n.RangeVar.Alias.Aliasname != "" {
-			alias = n.RangeVar.Alias.Aliasname
+	return sources
+}
+
+func (p *postgresParser) collectRangeVars(cat *catalog.Catalog, node *pg.Node) *viewSources {
+	if r := node.GetRangeVar(); r != nil {
+		s := viewRelation("postgresql", cat, r.Schemaname, r.Relname, r.Alias.GetAliasname())
+		s.columns = viewNames(s.columns, pgViewNames(r.Alias.GetColnames()))
+		return s
+	}
+	if j := node.GetJoinExpr(); j != nil {
+		left := p.collectRangeVars(cat, j.Larg)
+		right := p.collectRangeVars(cat, j.Rarg)
+		left.join(right, pgViewNames(j.UsingClause), j.IsNatural,
+			j.Jointype == pg.JoinType_JOIN_RIGHT || j.Jointype == pg.JoinType_JOIN_FULL,
+			j.Jointype == pg.JoinType_JOIN_LEFT || j.Jointype == pg.JoinType_JOIN_FULL)
+		if j.Alias != nil {
+			// A joined-table alias hides its operands from the outer scope.
+			left.columns = viewNames(left.columns, pgViewNames(j.Alias.Colnames))
+			clear(left.byName)
+			left.byName[viewSourceName{table: j.Alias.Aliasname}] = left.columns
 		}
-		tables[alias] = name
-	case *pg.Node_JoinExpr:
-		p.collectRangeVars(n.JoinExpr.Larg, tables)
-		p.collectRangeVars(n.JoinExpr.Rarg, tables)
+		return left
 	}
+	return newViewSources("postgresql")
 }
 
 // isStarRef checks if a ColumnRef is a star reference (SELECT * or SELECT t.*).
@@ -824,125 +834,18 @@ func (p *postgresParser) isStarRef(ref *pg.ColumnRef) bool {
 	return ok
 }
 
-// expandStar expands SELECT * or SELECT t.* into individual columns.
-func (p *postgresParser) expandStar(cat *catalog.Catalog, ref *pg.ColumnRef, fromTables map[string]string) []*catalog.Column {
-	var columns []*catalog.Column
-
-	// If t.* — only expand from that specific table
-	if len(ref.Fields) == 2 {
-		tableAlias := pgStringVal(ref.Fields[0])
-		realName, ok := fromTables[tableAlias]
-		if !ok {
-			realName = tableAlias
+func (p *postgresParser) extractColumnRef(ref *pg.ColumnRef) (schema, table, name string) {
+	fields := ref.GetFields()
+	if n := len(fields); n > 0 {
+		name = pgStringVal(fields[n-1])
+		if n >= 2 {
+			table = pgStringVal(fields[n-2])
 		}
-		if table := p.findTableOrView(cat, "", realName); table != nil {
-			for _, col := range table {
-				columns = append(columns, &catalog.Column{
-					Name:     col.Name,
-					Type:     col.Type,
-					FullType: col.FullType,
-					NotNull:  col.NotNull,
-					IsArray:  col.IsArray,
-				})
-			}
+		if n >= 3 {
+			schema = pgStringVal(fields[n-3])
 		}
-		return columns
-	}
-
-	// SELECT * — expand from all FROM tables
-	for _, realName := range fromTables {
-		if cols := p.findTableOrView(cat, "", realName); cols != nil {
-			for _, col := range cols {
-				columns = append(columns, &catalog.Column{
-					Name:     col.Name,
-					Type:     col.Type,
-					FullType: col.FullType,
-					NotNull:  col.NotNull,
-					IsArray:  col.IsArray,
-				})
-			}
-		}
-	}
-	return columns
-}
-
-// findTableOrView returns columns for a table or view by name.
-func (p *postgresParser) findTableOrView(cat *catalog.Catalog, schemaName, name string) []*catalog.Column {
-	for _, s := range cat.Schemas {
-		if schemaName != "" && s.Name != schemaName {
-			continue
-		}
-		for _, t := range s.Tables {
-			if t.Name == name {
-				return t.Columns
-			}
-		}
-		for _, v := range s.Views {
-			if v.Name == name {
-				return v.Columns
-			}
-		}
-	}
-	return nil
-}
-
-// extractColumnRef extracts table name and column name from a ColumnRef.
-func (p *postgresParser) extractColumnRef(ref *pg.ColumnRef) (tableName, colName string) {
-	if ref == nil {
-		return
-	}
-	switch len(ref.Fields) {
-	case 1:
-		colName = pgStringVal(ref.Fields[0])
-	case 2:
-		tableName = pgStringVal(ref.Fields[0])
-		colName = pgStringVal(ref.Fields[1])
-	case 3:
-		// schema.table.column
-		tableName = pgStringVal(ref.Fields[1])
-		colName = pgStringVal(ref.Fields[2])
 	}
 	return
-}
-
-// findColumn looks up a column in the catalog's tables and views.
-func (p *postgresParser) findColumn(cat *catalog.Catalog, tableName, colName string, fromTables map[string]string) *catalog.Column {
-	if colName == "" {
-		return nil
-	}
-
-	// Resolve alias to real table name
-	if tableName != "" {
-		if real, ok := fromTables[tableName]; ok {
-			tableName = real
-		}
-	}
-
-	for _, s := range cat.Schemas {
-		// Search tables
-		for _, t := range s.Tables {
-			if tableName != "" && t.Name != tableName {
-				continue
-			}
-			for _, c := range t.Columns {
-				if c.Name == colName {
-					return c
-				}
-			}
-		}
-		// Search views
-		for _, v := range s.Views {
-			if tableName != "" && v.Name != tableName {
-				continue
-			}
-			for _, c := range v.Columns {
-				if c.Name == colName {
-					return c
-				}
-			}
-		}
-	}
-	return nil
 }
 
 // deparseViewQuery converts a view's query AST node back to SQL text.

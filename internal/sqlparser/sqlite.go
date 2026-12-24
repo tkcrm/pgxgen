@@ -914,210 +914,88 @@ func (p *sqliteParser) handleCreateView(cat *catalog.Catalog, cv *sqliteCreateVi
 }
 
 func (p *sqliteParser) resolveViewColumns(cat *catalog.Catalog, cv *sqliteCreateView) []*catalog.Column {
-	// If explicit column names are provided, use them with fallback type "any"
-	if len(cv.ColumnNames) > 0 {
-		columns := make([]*catalog.Column, 0, len(cv.ColumnNames))
-		for _, name := range cv.ColumnNames {
-			columns = append(columns, &catalog.Column{
-				Name:     name,
-				Type:     "any",
-				FullType: "any",
-			})
-		}
-		return columns
-	}
-
-	// Use the captured SelectCore from the ANTLR parse tree
 	if cv.SelectCore == nil {
-		return nil
+		return viewNames(nil, cv.ColumnNames)
 	}
-
-	// Extract FROM tables for type resolution
-	fromTables := p.extractFromTablesSQL(cv.SelectCore)
+	sources := sqliteViewRanges(cat, cv.SelectCore.AllTable_or_subquery(), cv.SelectCore.Join_clause())
 
 	var columns []*catalog.Column
-	for _, irc := range cv.SelectCore.AllResult_column() {
-		rc, ok := irc.(*sqliteparser.Result_columnContext)
-		if !ok {
-			continue
-		}
-
-		// Handle SELECT *
+	for _, rc := range cv.SelectCore.AllResult_column() {
 		if rc.STAR() != nil {
-			tableName := ""
+			var table string
 			if rc.Table_name() != nil {
-				tableName = sqliteIdentifier(rc.Table_name().GetText())
+				table = sqliteIdentifier(rc.Table_name().GetText())
 			}
-			expanded := p.expandSqliteStar(cat, tableName, fromTables)
-			columns = append(columns, expanded...)
+			columns = append(columns, sources.expand("", table)...)
 			continue
 		}
 
-		colName := ""
-		colType := "any"
-
-		// Get alias
-		if rc.Column_alias() != nil {
-			colName = sqliteIdentifier(rc.Column_alias().GetText())
-		}
-
-		// Use identifier nodes so dots inside quoted names are not qualifiers.
+		col := &catalog.Column{Type: "any"}
+		// Only AST identifiers distinguish qualifiers from dots in quoted names.
 		if ref, ok := rc.Expr().(*sqliteparser.Expr_qualified_column_nameContext); ok {
-			refCol := sqliteIdentifier(ref.Column_name().GetText())
-			if colName == "" {
-				colName = refCol
+			var schema, table string
+			if ref.Schema_name() != nil {
+				schema = sqliteIdentifier(ref.Schema_name().GetText())
 			}
-			var refTable string
-			if name := ref.Table_name(); name != nil {
-				refTable = sqliteIdentifier(name.GetText())
-			} else if len(fromTables) == 1 {
-				for alias := range fromTables {
-					refTable = alias
-				}
+			if ref.Table_name() != nil {
+				table = sqliteIdentifier(ref.Table_name().GetText())
 			}
-			if resolved := p.findSqliteColumnType(cat, refTable, refCol, fromTables); resolved != "" {
-				colType = resolved
+			name := sqliteIdentifier(ref.Column_name().GetText())
+			if source := sources.column(schema, table, name); source != nil {
+				col = source
+			} else {
+				col.Name = name
 			}
-		} else if colName == "" && rc.Expr() != nil {
-			colName = rc.Expr().GetText()
+		} else if rc.Expr() != nil {
+			col.Name = rc.Expr().GetText()
 		}
-
-		if colName == "" {
-			colName = fmt.Sprintf("column%d", len(columns)+1)
+		if alias := rc.Column_alias(); alias != nil {
+			col.Name = sqliteIdentifier(alias.GetText())
+			col.SQLCName = ""
 		}
-
-		columns = append(columns, &catalog.Column{
-			Name:     colName,
-			Type:     colType,
-			FullType: colType,
-		})
+		if col.Name == "" {
+			col.Name = fmt.Sprintf("column%d", len(columns)+1)
+		}
+		columns = append(columns, col)
 	}
-
-	return columns
+	return viewNames(columns, cv.ColumnNames)
 }
 
-func (p *sqliteParser) extractFromTablesSQL(sc sqliteparser.ISelect_coreContext) map[string]string {
-	tables := make(map[string]string)
-	for _, itos := range sc.AllTable_or_subquery() {
-		tos, ok := itos.(*sqliteparser.Table_or_subqueryContext)
-		if !ok || tos.Table_name() == nil {
+func sqliteViewRanges(cat *catalog.Catalog, items []sqliteparser.ITable_or_subqueryContext, join sqliteparser.IJoin_clauseContext) *viewSources {
+	if join != nil {
+		items = join.AllTable_or_subquery()
+	}
+	left := newViewSources("sqlite")
+	for i, item := range items {
+		var right *viewSources
+		if item.Table_name() != nil {
+			var schema, alias string
+			if item.Schema_name() != nil {
+				schema = sqliteIdentifier(item.Schema_name().GetText())
+			}
+			if item.Table_alias() != nil {
+				alias = sqliteIdentifier(item.Table_alias().GetText())
+			} else if item.Table_alias_fallback() != nil {
+				alias = sqliteIdentifier(item.Table_alias_fallback().GetText())
+			}
+			right = viewRelation("sqlite", cat, schema, sqliteIdentifier(item.Table_name().GetText()), alias)
+		} else {
+			right = sqliteViewRanges(cat, item.AllTable_or_subquery(), item.Join_clause())
+		}
+		if join == nil || i == 0 {
+			left.join(right, nil, false, false, false)
 			continue
 		}
-		name := sqliteIdentifier(tos.Table_name().GetText())
-		alias := name
-		if tos.Table_alias() != nil {
-			alias = sqliteIdentifier(tos.Table_alias().GetText())
+		op := join.Join_operator(i - 1)
+		parts := join.Join_constraint(i - 1).AllColumn_name()
+		using := make([]string, 0, len(parts))
+		for _, c := range parts {
+			using = append(using, sqliteIdentifier(c.GetText()))
 		}
-		tables[alias] = name
+		left.join(right, using, op.NATURAL_() != nil,
+			op.RIGHT_() != nil || op.FULL_() != nil, op.LEFT_() != nil || op.FULL_() != nil)
 	}
-	// Also check join clause
-	if jc := sc.Join_clause(); jc != nil {
-		if joinCtx, ok := jc.(*sqliteparser.Join_clauseContext); ok {
-			for _, itos := range joinCtx.AllTable_or_subquery() {
-				tos, ok := itos.(*sqliteparser.Table_or_subqueryContext)
-				if !ok || tos.Table_name() == nil {
-					continue
-				}
-				name := sqliteIdentifier(tos.Table_name().GetText())
-				alias := name
-				if tos.Table_alias() != nil {
-					alias = sqliteIdentifier(tos.Table_alias().GetText())
-				}
-				tables[alias] = name
-			}
-		}
-	}
-	return tables
-}
-
-func (p *sqliteParser) expandSqliteStar(cat *catalog.Catalog, tableName string, fromTables map[string]string) []*catalog.Column {
-	var columns []*catalog.Column
-
-	if tableName != "" {
-		realName := tableName
-		if real, ok := fromTables[tableName]; ok {
-			realName = real
-		}
-		if cols := p.findTableOrViewColumns(cat, realName); cols != nil {
-			for _, col := range cols {
-				columns = append(columns, &catalog.Column{
-					Name:     col.Name,
-					SQLCName: col.SQLCName,
-					Type:     col.Type,
-					FullType: col.FullType,
-					NotNull:  col.NotNull,
-				})
-			}
-		}
-		return columns
-	}
-
-	for _, realName := range fromTables {
-		if cols := p.findTableOrViewColumns(cat, realName); cols != nil {
-			for _, col := range cols {
-				columns = append(columns, &catalog.Column{
-					Name:     col.Name,
-					SQLCName: col.SQLCName,
-					Type:     col.Type,
-					FullType: col.FullType,
-					NotNull:  col.NotNull,
-				})
-			}
-		}
-	}
-	return columns
-}
-
-func (p *sqliteParser) findTableOrViewColumns(cat *catalog.Catalog, name string) []*catalog.Column {
-	for _, s := range cat.Schemas {
-		for _, t := range s.Tables {
-			if sqliteIdentifierEqual(t.Name, name) {
-				return t.Columns
-			}
-		}
-		for _, v := range s.Views {
-			if sqliteIdentifierEqual(v.Name, name) {
-				return v.Columns
-			}
-		}
-	}
-	return nil
-}
-
-func (p *sqliteParser) findSqliteColumnType(cat *catalog.Catalog, tableName, colName string, fromTables map[string]string) string {
-	if colName == "" {
-		return ""
-	}
-
-	if tableName != "" {
-		if real, ok := fromTables[tableName]; ok {
-			tableName = real
-		}
-	}
-
-	for _, s := range cat.Schemas {
-		for _, t := range s.Tables {
-			if tableName != "" && !sqliteIdentifierEqual(t.Name, tableName) {
-				continue
-			}
-			for _, c := range t.Columns {
-				if sqliteIdentifierEqual(c.Name, colName) {
-					return c.Type
-				}
-			}
-		}
-		for _, v := range s.Views {
-			if tableName != "" && !sqliteIdentifierEqual(v.Name, tableName) {
-				continue
-			}
-			for _, c := range v.Columns {
-				if sqliteIdentifierEqual(c.Name, colName) {
-					return c.Type
-				}
-			}
-		}
-	}
-	return ""
+	return left
 }
 
 func (p *sqliteParser) handleDropView(cat *catalog.Catalog, dv *sqliteDropView) {
