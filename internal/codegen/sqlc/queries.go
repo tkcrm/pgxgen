@@ -1,6 +1,7 @@
 package sqlc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"go/token"
@@ -17,18 +18,21 @@ import (
 // sqlc reports only the second declaration and exits the process on a
 // duplicate. Check each package's query namespace before invoking it.
 func prepareQueries(configDir string, entries []sqlcSQLEntry) error {
-	return resolveQueries(configDir, entries, nil, nil)
+	return resolveQueries(context.Background(), configDir, entries, nil, nil)
 }
 
 // The snapshot retains project paths. The private sqlc invocation receives
 // explicit paths to the same queries, including freshly rendered files.
-func resolveQueries(configDir string, entries []sqlcSQLEntry, overlay QueryOverlay, stage *sqlcStage) error {
+func resolveQueries(ctx context.Context, configDir string, entries []sqlcSQLEntry, overlay QueryOverlay, stage *sqlcStage) error {
 	dir, err := filepath.Abs(configDir)
 	if err != nil {
 		return err
 	}
 	owners := make(map[string]string)
 	for i := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		entry := &entries[i]
 		files := entry.selected
 		if files == nil {
@@ -41,6 +45,9 @@ func resolveQueries(configDir string, entries []sqlcSQLEntry, overlay QueryOverl
 		names := make(map[string]string)
 		var unique queryPaths
 		for _, file := range files {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			key, err := outputpath.Resolve("", file)
 			if err != nil {
 				return err
@@ -321,7 +328,7 @@ func UsesCopyFrom(sql, engine string) bool {
 
 // PreviewOutputs estimates the filenames sqlc will emit from the query
 // annotations, without executing the compiler or creating a workspace.
-func (p *PreparedConfig) PreviewOutputs(configDir string, queries QueryOverlay) ([]string, error) {
+func (p *PreparedConfig) PreviewOutputs(ctx context.Context, configDir string, queries QueryOverlay) ([]string, error) {
 	outputs := p.Outputs(configDir)
 	var paths []string
 	for i, entry := range p.cfg.SQL {
@@ -329,6 +336,9 @@ func (p *PreparedConfig) PreviewOutputs(configDir string, queries QueryOverlay) 
 		helpers := map[string]bool{"batch.go": false, "copyfrom.go": false}
 		dialect := lexer.Dialect(entry.Engine)
 		for _, file := range entry.selected {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			dest, err := outputpath.Resolve("", file)
 			if err != nil {
 				return nil, err

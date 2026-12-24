@@ -48,10 +48,7 @@ func (o *Orchestrator) shouldRun(target string, opts GenerateOpts) bool {
 
 // Generate runs all configured generators.
 func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]GenerationResult, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	plan, err := o.prepare(opts)
+	plan, err := o.prepare(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -60,11 +57,17 @@ func (o *Orchestrator) Generate(ctx context.Context, opts GenerateOpts) ([]Gener
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if plan.cleanup != nil {
 		results, err = plan.cleanup.finish(results, opts.DryRun)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if err := WriteResultsContext(ctx, results, opts.DryRun); err != nil {
 		return nil, fmt.Errorf("apply generation: %w", err)
@@ -102,7 +105,7 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan, opts Ge
 		// 1. Generate CRUD SQL
 		if o.shouldRun("crud", opts) && cat != nil {
 			stepStart := time.Now()
-			results, err := o.generateCrud(input)
+			results, err := o.generateCrud(ctx, input)
 			if err != nil {
 				return nil, fmt.Errorf("generate crud for schema %s: %w", schema.Name, err)
 			}
@@ -113,7 +116,7 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan, opts Ge
 		// 1b. Generate custom queries
 		if o.shouldRun("crud", opts) && len(schema.CustomQueries) > 0 {
 			stepStart := time.Now()
-			results, err := o.generateCustomQueries(input)
+			results, err := o.generateCustomQueries(ctx, input)
 			if err != nil {
 				return nil, fmt.Errorf("generate custom queries for schema %s: %w", schema.Name, err)
 			}
@@ -121,10 +124,16 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan, opts Ge
 			debugf("generate custom queries: %s (%d files)", time.Since(stepStart), len(results))
 		}
 
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if plan.cleanup != nil && len(allResults)-firstResult != len(input.queryScopes) {
 			return nil, fmt.Errorf("auto_clean: schema %q has a CRUD template that rendered no SQL", schema.Name)
 		}
 		for i := firstResult; i < len(allResults); i++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			result := &allResults[i]
 			if err := plan.cleanup.track("crud", []string{schema.Name}, result); err != nil {
 				return nil, err
@@ -134,6 +143,9 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan, opts Ge
 
 		// 2. Generate models (reuses parsed catalog + sqlc config for overrides/defaults)
 		if o.shouldRun("models", opts) && schema.Models != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			stepStart := time.Now()
 			data, err := models.Generate(&schema, cat)
 			if err != nil {
@@ -147,19 +159,28 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan, opts Ge
 			debugf("generate models: %s", time.Since(stepStart))
 		}
 
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		o.logger.Infof("schema %q rendered in %s", schema.Name, time.Since(start))
 	}
 
 	for _, file := range plan.constants {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		result := PrepareResult(file.Path, file.Content)
 		if err := plan.cleanup.track("constants", file.Schemas, &result); err != nil {
 			return nil, err
 		}
 		allResults = append(allResults, result)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if opts.DryRun {
 		if plan.cleanup != nil {
-			if err := plan.cleanup.preview(plan.inputs, queries); err != nil {
+			if err := plan.cleanup.preview(ctx, plan.inputs, queries); err != nil {
 				return nil, err
 			}
 		}
@@ -177,6 +198,9 @@ func (o *Orchestrator) render(ctx context.Context, plan *generationPlan, opts Ge
 			return nil, fmt.Errorf("run sqlc for schema %s: %w", input.schema.Name, err)
 		}
 		for _, file := range files {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			result := PrepareResult(file.Path, file.Content)
 			if err := plan.cleanup.track("sqlc", []string{input.schema.Name}, &result); err != nil {
 				return nil, err
@@ -212,7 +236,7 @@ func (o *Orchestrator) parseSchema(schema *config.SchemaConfig) (*schemaInput, e
 	return &schemaInput{schema: schema, catalog: cat, files: files}, nil
 }
 
-func (o *Orchestrator) generateCrud(input *schemaInput) ([]GenerationResult, error) {
+func (o *Orchestrator) generateCrud(ctx context.Context, input *schemaInput) ([]GenerationResult, error) {
 	schema, cat := input.schema, input.catalog
 	if len(schema.Tables) == 0 {
 		return nil, nil
@@ -230,6 +254,9 @@ func (o *Orchestrator) generateCrud(input *schemaInput) ([]GenerationResult, err
 	var results []GenerationResult
 
 	for _, tableName := range tableNames {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		tableConfig := schema.Tables[tableName]
 		parts := config.ParseTableKey(tableName)
 
@@ -261,10 +288,13 @@ func (o *Orchestrator) generateCrud(input *schemaInput) ([]GenerationResult, err
 	return results, nil
 }
 
-func (o *Orchestrator) generateCustomQueries(input *schemaInput) ([]GenerationResult, error) {
+func (o *Orchestrator) generateCustomQueries(ctx context.Context, input *schemaInput) ([]GenerationResult, error) {
 	var results []GenerationResult
 
 	for i, cq := range input.schema.CustomQueries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		content := fmt.Sprintf("-- name: %s :%s\n%s\n", cq.Name, cq.Type, cq.SQL)
 
 		outputPath := input.customPaths[i]

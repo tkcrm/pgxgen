@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -56,11 +57,14 @@ func (c *cleanupPlan) check(path, dest string, owner artifact) error {
 
 // Inspect selected records before staging any query. Unselected records
 // remain in the next manifest with their previous digests.
-func (c *cleanupPlan) plan(inputs []*schemaInput, registry *outputRegistry) error {
+func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry *outputRegistry) error {
 	planned, removed := sqlcgen.QueryOverlay{}, sqlcgen.QueryOverlay{}
 	stale := make(map[string]bool)
 	seen := map[string]bool{}
 	for _, in := range inputs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		name := in.schema.Name
 		if seen[name] {
 			return fmt.Errorf("duplicate schema name %q", name)
@@ -87,6 +91,9 @@ func (c *cleanupPlan) plan(inputs []*schemaInput, registry *outputRegistry) erro
 	}
 	c.protected[config] = true
 	for _, path := range slices.Sorted(maps.Keys(c.history.Outputs)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		item := c.history.Outputs[path]
 		selected := c.o.shouldRun(item.Stage, c.opts) && c.owns(item.Schemas)
 		full := c.o.resolvePath(filepath.FromSlash(path))
@@ -130,30 +137,33 @@ func (c *cleanupPlan) plan(inputs []*schemaInput, registry *outputRegistry) erro
 		}
 		c.pending[path] = r
 	}
-	if err := c.checkQueryAliases(inputs, stale); err != nil {
+	if err := c.checkQueryAliases(ctx, inputs, stale); err != nil {
 		return err
 	}
 	for _, in := range inputs {
 		if in.sqlc == nil {
 			continue
 		}
-		if err := in.sqlc.SelectQueries(c.o.configDir, planned, removed, stale, registry.checkAlias); err != nil {
+		if err := in.sqlc.SelectQueries(ctx, c.o.configDir, planned, removed, stale, registry.checkAlias); err != nil {
 			return fmt.Errorf("schema %q queries_dir: %w", in.schema.Name, err)
 		}
 	}
 	return nil
 }
 
-func (c *cleanupPlan) preview(inputs []*schemaInput, queries sqlcgen.QueryOverlay) error {
+func (c *cleanupPlan) preview(ctx context.Context, inputs []*schemaInput, queries sqlcgen.QueryOverlay) error {
 	for _, in := range inputs {
 		if in.sqlc == nil {
 			continue
 		}
-		files, err := in.sqlc.PreviewOutputs(c.o.configDir, queries)
+		files, err := in.sqlc.PreviewOutputs(ctx, c.o.configDir, queries)
 		if err != nil {
 			return err
 		}
 		for _, output := range files {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			r := PrepareResult(output, nil)
 			if err := c.track("sqlc", []string{in.schema.Name}, &r); err != nil {
 				return err
@@ -259,7 +269,7 @@ func (c *cleanupPlan) finish(results []GenerationResult, dry bool) ([]Generation
 // Inspect the immediate neighbors of retiring SQL even when their package
 // has disappeared. A CRUD-only run also needs to check the current query
 // sources before releasing ownership of a file from a previous directory.
-func (c *cleanupPlan) checkQueryAliases(inputs []*schemaInput, stale map[string]bool) error {
+func (c *cleanupPlan) checkQueryAliases(ctx context.Context, inputs []*schemaInput, stale map[string]bool) error {
 	if len(stale) == 0 {
 		return nil
 	}
@@ -276,6 +286,9 @@ func (c *cleanupPlan) checkQueryAliases(inputs []*schemaInput, stale map[string]
 		return nil
 	}
 	check := func(file string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if stale[file] {
 			return nil
 		}
@@ -329,6 +342,9 @@ func (c *cleanupPlan) checkQueryAliases(inputs []*schemaInput, stale map[string]
 		}
 	}
 	for _, source := range slices.Sorted(maps.Keys(sources)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		files, err := sqlcgen.QueryFiles(c.o.configDir, source)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

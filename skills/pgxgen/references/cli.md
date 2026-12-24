@@ -109,8 +109,17 @@ relative to the configuration file. For a single file, watch reacts to edits
 and atomic replacements and ignores other files in the same directory.
 For a directory, watch tracks changes to its immediate `.sql` files,
 ignoring case and excluding `.down.sql`. Shared directories are watched
-once. If any source is missing or inaccessible, watch reports the path
-and exits. Restart watch after changing the YAML.
+once. If a source is missing or inaccessible at startup, watch reports the
+path and exits. Restart watch after changing the YAML.
+
+Watch waits for 500 ms without changes before regenerating. Only one run
+can be active. Changes during a run trigger one follow-up after both the
+run and the quiet period end. If generation fails, watch reports the error
+and retries on the next change.
+
+Ctrl+C drops pending changes, cancels the active run and waits for cleanup.
+The sqlc subprocess can be interrupted. In-process work such as parsing one
+schema or rendering its models finishes before the next cancellation check.
 
 ## Inspect migrations
 

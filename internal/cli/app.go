@@ -259,7 +259,7 @@ func newValidateCmd(l logger.Logger) *cli.Command {
 			}
 
 			orch := codegen.NewOrchestrator(l, cfg, cmd.String("config"))
-			if err := orch.Validate(); err != nil {
+			if err := orch.ValidateContext(ctx); err != nil {
 				return err
 			}
 			l.Info("config is valid")
@@ -404,6 +404,8 @@ func newWatchCmd(l logger.Logger) *cli.Command {
 			if err != nil {
 				return err
 			}
+			ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+			defer stop()
 			return watcher.Watch(ctx, l, cfg, configPath)
 		},
 	}

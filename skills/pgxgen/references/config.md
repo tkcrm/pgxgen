@@ -177,10 +177,9 @@ project config. During generation, `.pgxgen/stage-*/` holds the generated
 SQL inputs and sqlc output. Module discovery, templates and model imports
 still use the original project paths. pgxgen removes the temporary YAML and
 workspace on success or failure and preserves existing files, including
-`.pgxgen/sqlc.yaml` and your templates. Pressing
-Ctrl+C during `generate` or `generate all` also cancels sqlc and removes its
-temporary file. A forced process termination or interrupting `watch` during
-regeneration can leave a temporary file behind.
+`.pgxgen/sqlc.yaml` and your templates. Pressing Ctrl+C during `generate`,
+`generate all` or `watch` cancels the sqlc subprocess and waits for cleanup.
+A forced process termination can leave temporary files behind.
 
 Set `sqlc.keep_generated_config: true` to save a snapshot before sqlc runs,
 including when compilation fails. The snapshot uses the final project

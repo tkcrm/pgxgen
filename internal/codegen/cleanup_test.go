@@ -227,7 +227,7 @@ func TestAutoCleanPartialAndRollback(t *testing.T) {
 	require.Equal(t, before, projectTree(t, root))
 
 	opts := GenerateOpts{}
-	plan, err := o.prepare(opts)
+	plan, err := o.prepare(t.Context(), opts)
 	require.NoError(t, err)
 	results, err := o.render(t.Context(), plan, opts)
 	require.NoError(t, err)
