@@ -152,11 +152,15 @@ func (id identifiers) referenceParts(value string) []string {
 	return ColumnReference(value, id.columns)
 }
 
-func (id identifiers) reference(value string) string {
-	name := value
-	if !id.hasColumn(name) {
-		name = strings.TrimSpace(name)
+func (id identifiers) referenceName(value string) string {
+	if id.hasColumn(value) {
+		return value
 	}
+	return strings.TrimSpace(value)
+}
+
+func (id identifiers) reference(value string) string {
+	name := id.referenceName(value)
 	if parts := id.referenceParts(name); parts != nil {
 		return strings.Replace(value, name, id.qualifiedColumn(parts), 1)
 	}

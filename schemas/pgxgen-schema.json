@@ -409,7 +409,15 @@
       "type": "object",
       "additionalProperties": false,
       "description": "Per-table overrides. Anything omitted here is inherited from the schema's `defaults`.",
+      "not": { "required": ["primary_column", "primary_columns"] },
       "properties": {
+        "primary_columns": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "\\S" },
+          "description": "Ordered key columns for get, update and delete. Excluded from UPDATE assignments. Mutually exclusive with primary_column."
+        },
         "primary_column": {
           "type": "string",
           "description": "Name of the primary-key column. Added to the WHERE clause of get, update and delete along with any other filters."
@@ -488,7 +496,7 @@
         "allow_all_rows": {
           "type": "boolean",
           "default": false,
-          "description": "Permit a table's update or delete method to write every row when it has no primary_column, where or where_additional filter. Existing filters still apply. Unavailable in defaults."
+          "description": "Permit a table's update or delete method to write every row when it has no primary_column, primary_columns, where or where_additional filter. Existing filters still apply. Unavailable in defaults."
         },
         "name": {
           "type": "string",

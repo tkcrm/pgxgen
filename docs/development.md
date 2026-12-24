@@ -119,6 +119,10 @@ Run the SQLite example in memory from the repository root.
 make integration
 ```
 
+The suite also generates clients for a join table with a composite key.
+It checks that reads, updates, deletes and soft deletes select the intended
+pair and that tenant filters still apply. Each test uses a temporary table.
+
 The same target runs on pull requests and pushes to `master` with PostgreSQL
 16 and MySQL 8.4 service containers. The job checks readiness and removes
 both containers when it finishes. Drivers are pinned in

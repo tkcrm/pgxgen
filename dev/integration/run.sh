@@ -16,10 +16,12 @@ generate() {
 for engine in "${@:-sqlite}"; do
     echo "Testing generated clients on $engine"
     adapter=sql
+    driver=database/sql
     case "$engine" in
         postgresql)
             : "${PGXGEN_TEST_POSTGRES_DSN:?set a disposable PostgreSQL test DSN}"
             adapter=pgx
+            driver=pgx/v5
             timestamp=timestamptz
             psql --version
             go test -count=1 -v -timeout=3m ./internal/codegen ./internal/sqlparser \
@@ -51,12 +53,18 @@ for engine in "${@:-sqlite}"; do
         "$project/base/pgxgen.yaml" > "$project/pgxgen.yaml"
     generate "$project"
 
-    cp dev/integration/database.go dev/integration/testdata/{crud,"$adapter"}_test.go "$project/base/"
+    mkdir "$project/roles"
+    sed -e "s/ENGINE/$engine/g" -e "s|DRIVER|$driver|g" dev/integration/testdata/roles.yaml.tmpl > "$project/roles/pgxgen.yaml"
+    sed "s/SOFT_TIMESTAMP/$timestamp/" dev/integration/testdata/roles.sql > "$project/roles/roles.sql"
+    generate "$project/roles"
+
+    cp dev/integration/database.go dev/integration/testdata/{crud,roles,"$adapter"}_test.go "$project/base/"
     go -C "$project" build -mod=readonly ./...
     PGXGEN_TEST_ENGINE="$engine" go -C "$project" test -mod=readonly -count=1 -v -timeout=1m ./base
 
     cp -R "$project" "$project.snapshot"
     "$work/pgxgen" --config "$project/base/pgxgen.yaml" generate
     "$work/pgxgen" --config "$project/pgxgen.yaml" generate
+    "$work/pgxgen" --config "$project/roles/pgxgen.yaml" generate
     diff -ru "$project.snapshot" "$project"
 done

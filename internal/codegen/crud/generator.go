@@ -32,6 +32,7 @@ type TemplateData struct {
 	OperationType    string
 	TableName        string
 	PrimaryColumn    string
+	PrimaryColumns   []string
 	Columns          []ColumnData
 	Returning        string
 	WhereClause      string
@@ -166,6 +167,14 @@ func (g *Generator) buildTemplateData(
 		PrimaryColumn: id.quoteColumn(tableConfig.PrimaryColumn),
 	}
 
+	keys, err := id.primaryColumns(tableConfig)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, key := range keys {
+		data.PrimaryColumns = append(data.PrimaryColumns, id.quoteColumn(key))
+	}
+
 	// A bare table key can still have schema-qualified filters.
 	id.table.Schema = cmp.Or(id.table.Schema, g.tableSchema)
 
@@ -181,12 +190,18 @@ func (g *Generator) buildTemplateData(
 	}
 
 	// Select the fragments this statement emits before assigning any numbers.
+	var predicates []string
 	where, extra := methodCfg.Where, methodCfg.WhereAdditional
 	switch methodName {
 	case "create", "batch_create":
 		where, extra = nil, nil
 	case "get", "update", "delete":
-		where = id.withPrimaryColumn(where, tableConfig.PrimaryColumn)
+		if len(keys) > 0 {
+			predicates = data.PrimaryColumns
+			where = id.additionalFilters(where, keys)
+		} else {
+			where = id.withPrimaryColumn(where, tableConfig.PrimaryColumn)
+		}
 	}
 
 	skip, values := methodCfg.SkipColumns, methodCfg.ColumnValues
@@ -208,6 +223,12 @@ func (g *Generator) buildTemplateData(
 			data.Returning = id.projection(methodCfg.Returning)
 		}
 		columns = filterColumns(allColumns, skip)
+		if methodName == "update" && len(keys) > 0 {
+			columns = filterColumns(columns, keys)
+			if err := id.validateUpdateValues(keys, columns, values); err != nil {
+				return nil, "", err
+			}
+		}
 
 	case "delete":
 		if tableConfig.SoftDelete != nil {
@@ -239,7 +260,7 @@ func (g *Generator) buildTemplateData(
 	if columns != nil {
 		data.Columns = id.buildColumns(columns, values, params.next)
 	}
-	data.WhereClause = id.buildWhereClause(where, extra, params.next)
+	data.WhereClause = id.buildWhereClause(predicates, where, extra, params.next)
 	if methodName == "find" && methodCfg.Limit {
 		data.LimitClause = fmt.Sprintf("LIMIT %s OFFSET %s", params.next(), params.next())
 	}
@@ -392,49 +413,73 @@ func (id identifiers) buildColumns(columns []string, columnValues map[string]str
 // Older configs can supply a comparison (e.g. "IS NULL") as the whole value.
 var comparisonPrefix = regexp.MustCompile(`(?i)^(?:[=<>!~]|(?:is|in|like|ilike|between|similar|not)\b)`)
 
+// SQLite accepts OR immediately after a numbered placeholder, as in ?3OR 1.
+// Inspect raw fragments conservatively, without assuming word boundaries.
+// This also covers MySQL XOR. Extra parentheses around literals are harmless.
+func (id identifiers) mayDisjoin(sql string) bool {
+	return strings.Contains(strings.ToUpper(sql), "OR") || (id.dialect == "mysql" && strings.Contains(sql, "||"))
+}
+
+func (id identifiers) groupCondition(term string, group bool) string {
+	// A trailing line comment must not swallow the closing parenthesis or
+	// any subsequent filters, even when the condition contains no OR.
+	lastLine := term[strings.LastIndexByte(term, '\n')+1:]
+	if strings.Contains(lastLine, "--") || (id.dialect == "mysql" && strings.Contains(lastLine, "#")) {
+		return "(" + term + "\n)"
+	}
+	if group {
+		return "(" + term + ")"
+	}
+	return term
+}
+
 func (id identifiers) buildWhereClause(
+	keys []string,
 	where map[string]config.WhereParamConfig,
 	whereAdditional []string,
 	nextPlaceholder func() string,
 ) string {
-	if len(where) == 0 && len(whereAdditional) == 0 {
+	if len(keys)+len(where)+len(whereAdditional) == 0 {
 		return ""
 	}
 
-	var parts []string
+	parts := make([]string, 0, len(keys)+len(where)+len(whereAdditional))
+	for _, key := range keys {
+		parts = append(parts, key+"="+nextPlaceholder())
+	}
 
 	// Sort WHERE keys for deterministic output
-	keys := slices.Sorted(maps.Keys(where))
-
-	for _, col := range keys {
+	for _, col := range slices.Sorted(maps.Keys(where)) {
 		wp := where[col]
-		col = id.reference(col)
-		operator := cmp.Or(wp.Operator, "=")
-		if wp.Value != "" {
-			if wp.Operator == "" && comparisonPrefix.MatchString(strings.TrimSpace(wp.Value)) {
-				parts = append(parts, col+" "+wp.Value)
-			} else {
-				parts = append(parts, fmt.Sprintf("%s %s %s", col, operator, wp.Value))
-			}
-			continue
-		}
-		placeholder := nextPlaceholder()
-		if strings.EqualFold(operator, "IN") || strings.EqualFold(operator, "NOT IN") {
-			placeholder = "(" + placeholder + ")"
-		}
-		if strings.IndexFunc(operator, unicode.IsLetter) >= 0 {
-			parts = append(parts, fmt.Sprintf("%s %s %s", col, operator, placeholder))
-		} else {
-			parts = append(parts, col+operator+placeholder)
-		}
+		term := whereTerm(id.reference(col), wp, nextPlaceholder)
+		group := id.mayDisjoin(wp.Operator) || id.mayDisjoin(wp.Value) ||
+			(id.mayDisjoin(col) && id.referenceParts(id.referenceName(col)) == nil)
+		parts = append(parts, id.groupCondition(term, group))
 	}
 
 	// Keep OR expressions inside their own predicate, including for updates and deletes.
 	for _, condition := range whereAdditional {
-		parts = append(parts, "("+condition+")")
+		parts = append(parts, id.groupCondition(condition, true))
 	}
-
 	return "WHERE " + strings.Join(parts, " AND ")
+}
+
+func whereTerm(col string, wp config.WhereParamConfig, nextPlaceholder func() string) string {
+	operator := cmp.Or(wp.Operator, "=")
+	if wp.Value != "" {
+		if wp.Operator == "" && comparisonPrefix.MatchString(strings.TrimSpace(wp.Value)) {
+			return col + " " + wp.Value
+		}
+		return fmt.Sprintf("%s %s %s", col, operator, wp.Value)
+	}
+	placeholder := nextPlaceholder()
+	if strings.EqualFold(operator, "IN") || strings.EqualFold(operator, "NOT IN") {
+		placeholder = "(" + placeholder + ")"
+	}
+	if strings.IndexFunc(operator, unicode.IsLetter) >= 0 {
+		return fmt.Sprintf("%s %s %s", col, operator, placeholder)
+	}
+	return col + operator + placeholder
 }
 
 // Template helper functions

@@ -14,6 +14,9 @@ import (
 // ValidateTableColumns checks the structural columns used across targets.
 func (g *Generator) ValidateTableColumns(t config.TableConfig, columns []string) error {
 	id := identifiers{dialect: g.eng.Name(), columns: columns}
+	if _, err := id.primaryColumns(t); err != nil {
+		return err
+	}
 	if t.PrimaryColumn != "" && !id.hasColumn(t.PrimaryColumn) {
 		return fmt.Errorf("primary_column %q not found", t.PrimaryColumn)
 	}
@@ -61,6 +64,9 @@ func (g *Generator) PrepareMethods(key, schema string, table config.TableConfig,
 			if !custom {
 				if name == "batch_create" {
 					return nil, errors.New("crud.methods.batch_create: no columns remain after skip_columns and column_values")
+				}
+				if len(table.PrimaryColumns) > 0 {
+					return nil, errors.New("crud.methods.update: primary_columns and skip_columns leave an empty SET clause")
 				}
 				return nil, errors.New("crud.methods.update.skip_columns leaves an empty SET clause")
 			}

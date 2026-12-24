@@ -1,0 +1,38 @@
+version: "2"
+schemas:
+  - name: roles
+    engine: ENGINE
+    schema_dir: roles.sql
+    models: {output_dir: models, package_name: models, sql_package: DRIVER}
+    sqlc: {defaults: {sql_package: DRIVER}}
+    defaults:
+      queries_dir: queries/hard
+      output_dir: hard
+      crud: {exclude_table_name: true}
+    tables:
+      user_roles:
+        primary_columns: [user_id, role_id]
+        crud:
+          methods:
+            get: {where: {tenant_id: {}}}
+            update:
+              skip_columns: [tenant_id, deleted_at]
+              where: {tenant_id: {}}
+              where_additional: ["label = 'a' OR label = 'b'"]
+            delete: {where: {tenant_id: {}}}
+  - name: soft_roles
+    engine: ENGINE
+    schema_dir: roles.sql
+    sqlc: {defaults: {sql_package: DRIVER}}
+    defaults:
+      queries_dir: queries/soft
+      output_dir: soft
+      crud: {exclude_table_name: true}
+    tables:
+      user_roles:
+        primary_columns: [user_id, role_id]
+        soft_delete: {column: deleted_at}
+        crud:
+          methods:
+            get: {}
+            delete: {}

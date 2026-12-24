@@ -171,7 +171,13 @@ replace the entire inherited map. Setting `limit: false` or `returning: ""`
 does not clear an inherited limit or returning clause. Set these options
 only on the tables that need them if they vary across tables.
 
-**Specify a primary column or an explicit filter for updates and deletes.**
+**Specify a key or an explicit filter for updates and deletes.**
+Keep `primary_column: id` for existing single-column queries. For a composite
+key, set `primary_columns: [user_id, role_id]` on the table. The list must
+contain distinct, nonblank column names in parameter order. Use only one of
+the two settings. The list excludes every key from update assignments.
+The CRUD guide includes a join table example under **Composite keys**.
+
 pgxgen rejects unfiltered writes, including soft deletes, after merging
 defaults. To authorize a write to every row, set `allow_all_rows: true` on
 the individual table's `update` or `delete` method. The option is unavailable
