@@ -32,6 +32,16 @@ func (g *Generator) customTemplate(method string) (string, bool, error) {
 		return "", false, nil
 	}
 	path := filepath.Join(g.templateDir, g.eng.Name(), method+".sql.tmpl")
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read custom template: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", false, fmt.Errorf("expected a regular template file at %q", path)
+	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return "", false, nil

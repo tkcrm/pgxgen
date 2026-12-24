@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
@@ -37,11 +36,6 @@ func PrepareTables(configDir string, s *config.SchemaConfig, tables []config.Tab
 	routes, err := queryRoutes(dir, s, tables)
 	if err != nil {
 		return nil, err
-	}
-	// Source discovery and sqlc both glob absolute paths. A metacharacter
-	// in the project prefix could silently select an unrelated directory.
-	if len(routes) > 0 && strings.ContainsAny(dir, "*?[") {
-		return nil, fmt.Errorf("sqlc requires a config directory without glob characters (* ? [), got %q", dir)
 	}
 	// An empty default directory declares no package. Do not require a
 	// models import (or a go.mod) until an input actually exists.

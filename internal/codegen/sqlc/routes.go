@@ -35,7 +35,25 @@ func MatchesQuery(configDir, source, file string) (bool, error) {
 	return len(matched) != 0, err
 }
 
-func queryRoutes(dir string, s *config.SchemaConfig, tables []config.TableSettings) ([]queryRoute, error) {
+// QuerySources returns the configured inputs for handwritten SQL. Keep an
+// empty implicit directory for watch, but exclude exact paths inferred from
+// custom_queries: those are outputs and cannot select handwritten neighbors.
+func QuerySources(dir string, s *config.SchemaConfig) ([]string, error) {
+	if s.Sqlc == nil {
+		return nil, nil
+	}
+	routes, err := declaredRoutes(dir, s, s.ResolvedTables())
+	if err != nil {
+		return nil, err
+	}
+	sources := make([]string, len(routes))
+	for i, route := range routes {
+		sources[i] = resolveDir(dir, route.source)
+	}
+	return sources, nil
+}
+
+func declaredRoutes(dir string, s *config.SchemaConfig, tables []config.TableSettings) ([]queryRoute, error) {
 	var routes []queryRoute
 	for _, table := range tables {
 		if table.QueriesDir != "" && table.OutputDir != "" {
@@ -79,6 +97,20 @@ func queryRoutes(dir string, s *config.SchemaConfig, tables []config.TableSettin
 		})
 	}
 
+	// Source discovery and sqlc both glob absolute paths. A metacharacter
+	// in the project prefix could silently select an unrelated directory.
+	if (len(routes) > 0 || len(s.CustomQueries) > 0) && strings.ContainsAny(dir, "*?[") {
+		return nil, fmt.Errorf("sqlc requires a config directory without glob characters (* ? [), got %q", dir)
+	}
+	return routes, nil
+}
+
+func queryRoutes(dir string, s *config.SchemaConfig, tables []config.TableSettings) ([]queryRoute, error) {
+	routes, err := declaredRoutes(dir, s, tables)
+	if err != nil || s.Sqlc == nil {
+		return routes, err
+	}
+	limit := getDefaults(s).QueryParameterLimit
 	// Only declared inputs determine routing. An inferred file must not
 	// broaden a glob or make a later custom query's destination ambiguous.
 	declared := routes

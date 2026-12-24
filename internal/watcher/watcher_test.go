@@ -61,10 +61,22 @@ func startWatch(t *testing.T, root string, paths ...string) *watchLog {
 
 func startWatchConfig(t *testing.T, path string, paths ...string) *watchLog {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
+	return startLoadedWatch(t, path, watchConfig(paths...))
+}
+
+func startLoadedWatch(t *testing.T, path string, cfg *config.V2Config) *watchLog {
+	t.Helper()
 	log := &watchLog{Logger: logger.New(), events: make(chan string, 100)}
+	startLoggedWatch(t, path, cfg, log)
+	log.wait(t, "watching for changes")
+	return log
+}
+
+func startLoggedWatch(t *testing.T, path string, cfg *config.V2Config, log logger.Logger) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- Watch(ctx, log, watchConfig(paths...), path) }()
+	go func() { done <- Watch(ctx, log, cfg, path) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -74,8 +86,6 @@ func startWatchConfig(t *testing.T, path string, paths ...string) *watchLog {
 			t.Error("watch did not stop")
 		}
 	})
-	log.wait(t, "watching for changes")
-	return log
 }
 
 func readModels(t *testing.T, root string) string {

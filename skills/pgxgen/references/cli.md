@@ -136,23 +136,43 @@ verifying the project.
 | `db.go`, `*.sql.go`, optional `querier.go` | Resolved Go output directory |
 | `constants_gen.go` | Resolved Go output directory |
 
-Run `pgxgen watch` to regenerate after changes to the configuration or a
-schema. To watch a project from another directory, run
+Run `pgxgen watch` to regenerate after changes to the configuration,
+schemas, CRUD templates or handwritten SQL. To watch a project from another
+directory, run
 `pgxgen --config /path/to/project/pgxgen.yaml watch`. Relative paths in the
 YAML start at the configuration directory.
 
 Watch detects edits and atomic replacements of the selected YAML file.
-After a valid save, it adds new schema paths, drops old ones and regenerates.
+After a valid save, it updates the watched paths and regenerates.
 If it cannot read or validate the replacement or register the new paths,
 it reports the error and keeps watching with the last valid configuration.
-Fix the YAML and save it again to retry. A missing or inaccessible source at
-startup still stops the command.
+Fix the YAML and save it again to retry. A missing required input at startup
+still stops the command.
 
 For a single `schema_dir` file, watch reacts to edits and atomic replacements
 of that file. For a directory, watch tracks its immediate `.sql` files,
 ignoring case and excluding `.down.sql`. Shared directories are watched
-once. Migrations and handwritten queries must be regular files or symlinks
-to regular files. SQL written by the current run does not trigger another run.
+once.
+
+For each enabled CRUD method, watch checks the corresponding override in
+`templates.crud_dir/<engine>/<method>.sql.tmpl`, including `soft_delete` for
+a configured soft delete. Creating a template in a new or existing directory,
+editing it and replacing it atomically all trigger generation. Removing the
+override restores the embedded template.
+
+When sqlc is enabled, watch tracks the files, directories and globs in
+`sqlc.packages[].queries` and each table’s resolved `queries_dir`. Without
+those routes, a fixed `defaults.queries_dir` and `defaults.output_dir` let
+watch pick up the first handwritten query even in a new directory.
+An inferred path for a generated custom query does not include its neighbors.
+
+Watch detects additions, edits, replacements and removals. A directory
+selects immediate files with a lowercase `.sql` suffix, excluding dotfiles
+and `.down.sql` files. Handwritten files ending in `_gen.sql` count too.
+Migrations, queries and templates must be regular files or symlinks to
+regular files. Watch checks for new paths and changed link targets every
+500 ms. SQL written or removed by the current run, generated Go files and
+temporary sqlc configuration files do not trigger another run.
 
 Watch waits for 500 ms without changes before regenerating. Only one run
 can be active. Changes during a run trigger one follow-up after both the

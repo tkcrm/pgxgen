@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/tkcrm/pgxgen/internal/codegen"
 	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
@@ -38,25 +40,54 @@ func writtenSQL(results []codegen.GenerationResult) generatedSQL {
 	return written
 }
 
-// Check the whole burst after the worker returns. A later manual edit or a
-// change to an unrelated migration in the same burst still needs a run.
-func (written generatedSQL) matchesAll(changed map[string]bool) bool {
-	for path := range changed {
-		change, ok := written[path]
-		if !ok {
-			return false
-		}
-		info, err := os.Lstat(path)
-		if change.deleted && errors.Is(err, os.ErrNotExist) {
+// A query directory and an output directory can refer to the same
+// directory with different case. Confirm identity on the actual volume.
+func (written generatedSQL) lookup(path string) (sqlChange, bool) {
+	if change, ok := written[path]; ok {
+		return change, true
+	}
+	for output, change := range written {
+		if !strings.EqualFold(output, path) {
 			continue
 		}
-		if err != nil || change.deleted || !info.Mode().IsRegular() || info.Size() != change.size {
-			return false
-		}
-		data, err := os.ReadFile(path)
-		if err != nil || sha256.Sum256(data) != change.sum {
-			return false
+		if change.deleted {
+			if filepath.Base(output) == filepath.Base(path) && sameEntry(filepath.Dir(output), filepath.Dir(path)) {
+				return change, true
+			}
+		} else if sameEntry(output, path) {
+			return change, true
 		}
 	}
-	return true
+	return sqlChange{}, false
+}
+
+// Prefer the latest change when reporting the reason for a run. If
+// that event came from the generator, look for another input in the burst.
+func (written generatedSQL) trigger(latest string, changed map[string]bool) string {
+	if latest != "" && !written.matches(latest) {
+		return latest
+	}
+	for path := range changed {
+		if path != latest && !written.matches(path) {
+			return path
+		}
+	}
+	return ""
+}
+
+// A manual edit made after generation still needs its own run.
+func (written generatedSQL) matches(path string) bool {
+	change, ok := written.lookup(path)
+	if !ok {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if change.deleted {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() != change.size {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	return err == nil && sha256.Sum256(data) == change.sum
 }
