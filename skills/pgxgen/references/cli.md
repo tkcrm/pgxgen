@@ -100,13 +100,24 @@ return status 1 and can leave earlier files updated.
 ## Migrate a v1 config
 
 ```sh
-pgxgen migrate --sqlc-config sqlc.yaml
+pgxgen migrate --sqlc-config sqlc.yaml > new.yaml
+pgxgen --config new.yaml validate
+```
+
+Preview writes one v2 YAML document to standard output. Save it next to
+the original config so that relative paths still resolve. Use a different
+filename because shell redirection truncates the destination before pgxgen
+runs. Diagnostics go to standard error.
+
+After reviewing the preview, migrate the original file.
+
+```sh
 pgxgen migrate --in-place --sqlc-config sqlc.yaml
 pgxgen validate
 pgxgen generate
 ```
 
-The first command prints the conversion for review. Migration accepts a
+For both modes, provide a
 single v1 document with at least one entry in `sqlc` or `generate.models`.
 Each entry needs a `schema_dir`. Older files can omit `version`.
 
