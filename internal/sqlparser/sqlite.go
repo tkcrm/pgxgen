@@ -157,47 +157,40 @@ func sqliteParse(sql string) ([]sqliteStmt, error) {
 			continue
 		}
 		for _, stmt := range list.AllSql_stmt() {
-			converted := convertSqliteStmts(stmt)
-			stmts = append(stmts, converted...)
+			converted, err := convertSqliteStmt(stmt)
+			if err != nil {
+				return nil, err
+			}
+			if converted != nil {
+				stmts = append(stmts, converted)
+			}
 		}
 	}
 
 	return stmts, nil
 }
 
-func convertSqliteStmts(stmt sqliteparser.ISql_stmtContext) []sqliteStmt {
-	s, ok := stmt.(*sqliteparser.Sql_stmtContext)
-	if !ok {
-		return nil
-	}
-
+func convertSqliteStmt(s sqliteparser.ISql_stmtContext) (sqliteStmt, error) {
 	if ct := s.Create_table_stmt(); ct != nil {
-		return []sqliteStmt{convertSqliteCreateTable(ct)}
+		return convertSqliteCreateTable(ct)
 	}
 	if at := s.Alter_table_stmt(); at != nil {
-		return []sqliteStmt{convertSqliteAlterTable(at)}
+		return convertSqliteAlterTable(at), nil
 	}
 	if dt := s.Drop_stmt(); dt != nil {
-		if r := convertSqliteDropStmt(dt); r != nil {
-			return []sqliteStmt{r}
-		}
+		return convertSqliteDropStmt(dt), nil
 	}
 	if ci := s.Create_index_stmt(); ci != nil {
-		return []sqliteStmt{convertSqliteCreateIndexStmt(ci)}
+		return convertSqliteCreateIndexStmt(ci), nil
 	}
 	if cv := s.Create_view_stmt(); cv != nil {
-		return []sqliteStmt{convertSqliteCreateView(cv)}
+		return convertSqliteCreateView(cv), nil
 	}
 
-	return nil
+	return nil, nil
 }
 
-func convertSqliteCreateTable(ctx sqliteparser.ICreate_table_stmtContext) *sqliteCreateTable {
-	n, ok := ctx.(*sqliteparser.Create_table_stmtContext)
-	if !ok {
-		return nil
-	}
-
+func convertSqliteCreateTable(n sqliteparser.ICreate_table_stmtContext) (*sqliteCreateTable, error) {
 	ct := &sqliteCreateTable{
 		IfNotExists: n.EXISTS_() != nil,
 	}
@@ -207,6 +200,8 @@ func convertSqliteCreateTable(ctx sqliteparser.ICreate_table_stmtContext) *sqlit
 	}
 	ct.Name = sqliteIdentifier(n.Table_name().GetText())
 
+	var autoIncrement bool
+	var primaryKeys int
 	for _, idef := range n.AllColumn_def() {
 		def, ok := idef.(*sqliteparser.Column_defContext)
 		if !ok {
@@ -230,6 +225,17 @@ func convertSqliteCreateTable(ctx sqliteparser.ICreate_table_stmtContext) *sqlit
 			if !ok {
 				continue
 			}
+			if constraint.PRIMARY_() != nil {
+				primaryKeys++
+			}
+			if constraint.AUTOINCREMENT_() != nil {
+				// An inline DESC key is not a rowid alias. DESC on a
+				// table-level primary key still permits AUTOINCREMENT.
+				if order := constraint.Asc_desc(); order != nil && order.DESC_() != nil {
+					return nil, fmt.Errorf("%s.%s: AUTOINCREMENT is not allowed on an inline DESC key", ct.Name, col.Name)
+				}
+				autoIncrement = true
+			}
 			sqliteProcessColumnConstraint(col, constraint, ct)
 		}
 
@@ -243,6 +249,12 @@ func convertSqliteCreateTable(ctx sqliteparser.ICreate_table_stmtContext) *sqlit
 			continue
 		}
 		sqliteProcessTableConstraint(tc, ct)
+		if tc.PRIMARY_() != nil {
+			primaryKeys++
+		}
+		if tc.AUTOINCREMENT_() != nil {
+			autoIncrement = true
+		}
 	}
 
 	// Build PrimaryKey from inline column-level PK if no table-level PK was set
@@ -258,13 +270,44 @@ func convertSqliteCreateTable(ctx sqliteparser.ICreate_table_stmtContext) *sqlit
 		}
 	}
 
-	return ct
+	if autoIncrement {
+		if primaryKeys != 1 {
+			return nil, fmt.Errorf("%s: multiple PRIMARY KEY constraints with AUTOINCREMENT", ct.Name)
+		}
+		if err := ct.setAutoIncrement(n); err != nil {
+			return nil, err
+		}
+	}
+	return ct, nil
+}
+
+func (ct *sqliteCreateTable) setAutoIncrement(n sqliteparser.ICreate_table_stmtContext) error {
+	for _, option := range n.AllTable_option() {
+		if option.WITHOUT_() != nil {
+			return fmt.Errorf("%s: AUTOINCREMENT is not allowed on a WITHOUT ROWID table", ct.Name)
+		}
+	}
+	if ct.PrimaryKey != nil && len(ct.PrimaryKey.Columns) == 1 {
+		for i, col := range ct.Columns {
+			if !col.IsPrimary || !sqliteIdentifierEqual(col.Name, ct.PrimaryKey.Columns[0]) {
+				continue
+			}
+			// GetText concatenates adjacent names, so INT EGER would look like INTEGER.
+			typ := n.Column_def(i).Type_name()
+			if typ != nil && len(typ.AllName()) == 1 && sqliteIdentifierEqual(sqliteOriginalName(col.Type), "INTEGER") {
+				col.AutoIncrement = true
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%s: AUTOINCREMENT requires a single INTEGER PRIMARY KEY", ct.Name)
 }
 
 // sqliteProcessColumnConstraint extracts constraint info from a column-level constraint.
 func sqliteProcessColumnConstraint(col *catalog.Column, c *sqliteparser.Column_constraintContext, ct *sqliteCreateTable) {
 	if c.PRIMARY_() != nil && c.KEY_() != nil {
 		col.IsPrimary = true
+		col.AutoIncrement = c.AUTOINCREMENT_() != nil
 		col.NotNull = true
 		return
 	}
@@ -315,6 +358,42 @@ func sqliteProcessColumnConstraint(col *catalog.Column, c *sqliteparser.Column_c
 	}
 }
 
+// SQLite permits parentheses and collations around a key column.
+func sqlitePrimaryKeyName(idx sqliteparser.IIndexed_columnContext) string {
+	var node antlr.Tree = idx.Column_name()
+	if node == nil {
+		node = idx.Expr()
+	}
+	for {
+		switch value := node.(type) {
+		case *sqliteparser.Column_nameContext:
+			node = value.Any_name()
+		case *sqliteparser.Any_nameContext:
+			if value.Any_name() == nil {
+				return sqliteIdentifier(value.GetText())
+			}
+			node = value.Any_name()
+		case *sqliteparser.Expr_qualified_column_nameContext:
+			if value.Table_name() != nil {
+				return value.GetText()
+			}
+			node = value.Column_name()
+
+		case *sqliteparser.Expr_listContext:
+			if len(value.AllExpr()) != 1 {
+				return value.GetText()
+			}
+			node = value.Expr(0)
+		case *sqliteparser.Expr_collateContext:
+			node = value.Expr()
+		case *sqliteparser.Expr_literalContext:
+			return sqliteIdentifier(value.GetText())
+		default:
+			return idx.GetText()
+		}
+	}
+}
+
 // sqliteProcessTableConstraint extracts constraint info from a table-level constraint.
 func sqliteProcessTableConstraint(tc *sqliteparser.Table_constraintContext, ct *sqliteCreateTable) {
 	constraintName := ""
@@ -324,14 +403,8 @@ func sqliteProcessTableConstraint(tc *sqliteparser.Table_constraintContext, ct *
 
 	if tc.PRIMARY_() != nil && tc.KEY_() != nil {
 		pk := &catalog.PrimaryKey{Name: constraintName}
-		for _, ic := range tc.AllIndexed_column() {
-			if idx, ok := ic.(*sqliteparser.Indexed_columnContext); ok {
-				if cn := idx.Column_name(); cn != nil {
-					pk.Columns = append(pk.Columns, sqliteIdentifier(cn.GetText()))
-				} else if expr := idx.Expr(); expr != nil {
-					pk.Columns = append(pk.Columns, expr.GetText())
-				}
-			}
+		for _, idx := range tc.AllIndexed_column() {
+			pk.Columns = append(pk.Columns, sqlitePrimaryKeyName(idx))
 		}
 		ct.PrimaryKey = pk
 		// Mark columns as NOT NULL and IsPrimary
@@ -682,6 +755,9 @@ func (p *sqliteParser) handleAlterTable(cat *catalog.Catalog, at *sqliteAlterTab
 	}
 
 	if at.AddColumn != nil {
+		if at.AddColumn.AutoIncrement {
+			return fmt.Errorf("%s.%s: cannot add an AUTOINCREMENT column with ALTER TABLE", table.Name, at.AddColumn.Name)
+		}
 		table.Columns = append(table.Columns, at.AddColumn)
 		table.ForeignKeys = append(table.ForeignKeys, at.AddColumnFKs...)
 		table.Checks = append(table.Checks, at.AddColumnChecks...)
