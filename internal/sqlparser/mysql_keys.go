@@ -9,6 +9,17 @@ import (
 	"github.com/tkcrm/pgxgen/internal/sqlparser/catalog"
 )
 
+// Resolve the effective key after all columns and constraints in the statement.
+// Dropping a primary key leaves NOT NULL intact until the column is redefined.
+func syncMySQLPrimaryKey(table *catalog.Table) {
+	for _, col := range table.Columns {
+		col.IsPrimary = table.PrimaryKey != nil && slices.Contains(table.PrimaryKey.Columns, col.Name)
+		if col.IsPrimary {
+			col.NotNull = true
+		}
+	}
+}
+
 func mysqlColumnKeys(table *catalog.Table, def *pcast.ColumnDef) {
 	name := def.Name.String()
 	for _, opt := range def.Options {
@@ -101,6 +112,11 @@ func mysqlAddIndex(table *catalog.Table, name string, parts []*pcast.IndexPartSp
 }
 
 func mysqlDropIndex(table *catalog.Table, name string) {
+	if strings.EqualFold(name, "PRIMARY") {
+		table.PrimaryKey = nil
+		syncMySQLPrimaryKey(table)
+		return
+	}
 	table.Indexes = slices.DeleteFunc(table.Indexes, func(idx *catalog.Index) bool { return strings.EqualFold(idx.Name, name) })
 	table.Uniques = slices.DeleteFunc(table.Uniques, func(key *catalog.UniqueConstraint) bool { return strings.EqualFold(key.Name, name) })
 }
