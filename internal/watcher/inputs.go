@@ -137,11 +137,7 @@ func (inputs watchInputs) eventPath(event fsnotify.Event) string {
 			continue
 		}
 		path := filepath.Join(parent, entry)
-		expected, err := os.Lstat(path)
-		if err != nil {
-			continue
-		}
-		if actual, err := os.Lstat(event.Name); err == nil && os.SameFile(expected, actual) {
+		if sameEntry(path, event.Name) {
 			return path
 		}
 	}
@@ -149,6 +145,15 @@ func (inputs watchInputs) eventPath(event fsnotify.Event) string {
 		return event.Name
 	}
 	return ""
+}
+
+func sameEntry(left, right string) bool {
+	a, err := os.Lstat(left)
+	if err != nil {
+		return false
+	}
+	b, err := os.Lstat(right)
+	return err == nil && os.SameFile(a, b)
 }
 
 // A temporary error in an old schema must not prevent us from following

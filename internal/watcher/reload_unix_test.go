@@ -42,3 +42,19 @@ func TestWatchRejectsFIFO(t *testing.T) {
 		})
 	}
 }
+
+func TestWatchTemplateFIFO(t *testing.T) {
+	p := sourceProject(t, sourceConfig)
+	fifo := p.path(overridePath)
+	require.NoError(t, os.MkdirAll(filepath.Dir(fifo), 0o700))
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	t.Cleanup(func() {
+		if f, err := os.OpenFile(fifo, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+	})
+	p.log.wait(t, "expected a regular template file")
+	require.NoError(t, os.Remove(fifo))
+	p.wait()
+	require.Contains(t, p.read("queries/users_gen.sql"), "SELECT *")
+}

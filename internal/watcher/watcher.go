@@ -19,7 +19,8 @@ const debounceDelay = 500 * time.Millisecond
 type registrations struct {
 	*fsnotify.Watcher
 	inputs  watchInputs
-	links   *time.Ticker
+	sources *projectSources
+	poll    *time.Ticker
 	written generatedSQL // worker writes, event loop reads after completion
 }
 
@@ -54,29 +55,32 @@ func (r *registrations) install(w *fsnotify.Watcher, inputs watchInputs) {
 		_ = r.Close()
 	}
 	r.Watcher, r.inputs = w, inputs
+	if r.sources != nil {
+		r.watchDirs(nil)
+	}
 	// Some backends watch the target inode and never report replacement
-	// of the link itself. Poll only while explicit links are configured.
-	if inputs.hasLinks() {
-		r.links = time.NewTicker(debounceDelay)
+	// of the link itself. Also check for newly available query inputs.
+	if inputs.hasLinks() || r.sources != nil {
+		r.poll = time.NewTicker(debounceDelay)
 	}
 }
 
 func (r *registrations) Close() error {
-	if r.links != nil {
-		r.links.Stop()
-		r.links = nil
+	if r.poll != nil {
+		r.poll.Stop()
+		r.poll = nil
 	}
 	return r.Watcher.Close()
 }
 
-func (r *registrations) checkLinks() <-chan time.Time {
-	if r.links == nil {
+func (r *registrations) pollInputs() <-chan time.Time {
+	if r.poll == nil {
 		return nil
 	}
-	return r.links.C
+	return r.poll.C
 }
 
-// Watch regenerates after the configuration or a schema changes.
+// Watch regenerates when the configuration or an active project input changes.
 func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPath string) error {
 	if ctx.Err() != nil {
 		return nil
@@ -86,6 +90,13 @@ func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPat
 		return err
 	}
 	var w registrations
+	w.sources, err = sourcesFor(ctx, configPath, cfg)
+	if err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err := w.replace(inputs); err != nil {
 		return err
 	}
@@ -140,7 +151,7 @@ func (w *registrations) waitingChange() (name string, open bool) {
 			if !ok {
 				return "", false
 			}
-			if path := w.inputs.eventPath(event); path != "" {
+			if path := w.sourceEvent(event); path != "" {
 				return path, true
 			}
 		default:
@@ -206,8 +217,11 @@ func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs fun
 			// Some symlink replacements are visible only by polling.
 			// Check before starting a pending generation even when the
 			// debounce timer won the select against the poll ticker.
-			if name == "" && configChange == "" && w.links != nil {
+			if name == "" && configChange == "" && w.poll != nil {
 				name = w.inputs.changedLink()
+			}
+			if name == "" && configChange == "" {
+				name = w.sourceChanges(ctx, record)
 			}
 			if name == "" {
 				if configChange != "" {
@@ -222,8 +236,8 @@ func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs fun
 					// A newer save may already be waiting after validation.
 					continue
 				}
-				if !w.written.matchesAll(changed) {
-					active = start(pending)
+				if trigger := w.written.trigger(pending, changed); trigger != "" {
+					active = start(trigger)
 				}
 				clear(changed)
 				pending = ""
@@ -243,12 +257,15 @@ func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs fun
 				if !ok {
 					return
 				}
-				name = w.inputs.eventPath(event)
+				name = w.sourceEvent(event)
 				if name == "" {
 					continue
 				}
-			case <-w.checkLinks():
+			case <-w.pollInputs():
 				name = w.inputs.changedLink()
+				if name == "" {
+					name = w.sourceChanges(ctx, record)
+				}
 				if name == "" || configChange != "" && w.inputs.isConfig(name) {
 					continue
 				}

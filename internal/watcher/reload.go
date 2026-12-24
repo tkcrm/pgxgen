@@ -54,9 +54,14 @@ func (w *registrations) reload(ctx context.Context, l logger.Logger, path string
 	if err := register(next, inputs, parents); err != nil {
 		return nil, nil, err
 	}
+	sources, err := sourcesFor(ctx, path, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
+	w.sources = sources
 	w.install(next, inputs)
 	return cfg, orch, nil
 }

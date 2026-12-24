@@ -140,15 +140,16 @@ func TestWrittenSQL(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(root)
 	require.NoError(t, err)
 	changes := map[string]bool{filepath.Join(dir, "users_gen.sql"): true, filepath.Join(dir, "obsolete.sql"): true}
-	require.True(t, files.matchesAll(changes))
+	latest := filepath.Join(dir, "users_gen.sql")
+	require.Empty(t, files.trigger(latest, changes))
 	changes["001.sql"] = true
-	require.False(t, files.matchesAll(changes))
+	require.Equal(t, "001.sql", files.trigger(latest, changes))
 	delete(changes, "001.sql")
 	require.NoError(t, os.WriteFile(deleted, []byte("restored"), 0o600))
-	require.False(t, files.matchesAll(changes))
+	require.Equal(t, filepath.Join(dir, "obsolete.sql"), files.trigger(latest, changes))
 	delete(changes, filepath.Join(dir, "obsolete.sql"))
 	require.NoError(t, os.WriteFile(file, []byte("hand edit"), 0o600))
-	require.False(t, files.matchesAll(changes))
+	require.Equal(t, latest, files.trigger(latest, changes))
 }
 
 func TestSimultaneousLinkReload(t *testing.T) {
