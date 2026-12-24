@@ -43,6 +43,13 @@ schemas:
     schema_dir: sql/migrations/postgresql
 ```
 
+Use one YAML document per file. Starting with v0.6.0, `validate`, `generate`
+(including `--dry-run`) and `watch` reject unknown options before generation.
+For example, if the error points to `schemas[0].tables.users.primary_colum`,
+change the key to `primary_column` in the first schema and rerun
+`pgxgen validate`. Table names, column names in `where` and `column_values`,
+and keys in `sqlc.overrides.rename` still come from your project.
+
 Each entry in `schemas` has its own engine, inputs and output settings.
 Resolve relative paths from the directory containing `pgxgen.yaml`.
 `schema_dir` accepts a file or directory. Directory input reads SQL files in

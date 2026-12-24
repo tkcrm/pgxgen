@@ -1,8 +1,14 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"reflect"
+	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -38,8 +44,33 @@ func LoadV2Config(path string) (*V2Config, error) {
 	}
 
 	var cfg V2Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("failed to parse v2 config: %w", err)
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
+		var doc yaml.Node
+		if fields, ok := errors.AsType[*yaml.TypeError](err); ok && yaml.Unmarshal(data, &doc) == nil {
+			diag := optionDiagnostics{errors: fields.Errors, seen: make(map[optionAlias]bool)}
+			if detail := diag.unknownOption(doc.Content[0], reflect.TypeFor[V2Config](), ""); detail != "" {
+				return nil, fmt.Errorf("%s: %s: %w", path, detail, err)
+			}
+		}
+		return nil, fmt.Errorf("failed to parse v2 config %s: %w", path, err)
+	}
+
+	// Allow trailing empty documents, but never silently ignore more settings.
+	for {
+		var extra yaml.Node
+		err := decoder.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse v2 config %s: %w", path, err)
+		}
+		root := extra.Content[0]
+		if root.Kind != yaml.ScalarNode || root.ShortTag() != "!!null" || root.Value != "" {
+			return nil, fmt.Errorf("%s: line %d: expected a single YAML document", path, root.Line)
+		}
 	}
 
 	// Apply defaults
@@ -48,6 +79,94 @@ func LoadV2Config(path string) (*V2Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// KnownFields reports the line and Go type but not the path in the document.
+// Walk the YAML tags only on failure. Map keys are user-defined.
+type optionDiagnostics struct {
+	errors []string
+	seen   map[optionAlias]bool
+}
+
+type optionAlias struct {
+	target *yaml.Node
+	typ    reflect.Type
+}
+
+func (d optionDiagnostics) unknownOption(node *yaml.Node, typ reflect.Type, path string) string {
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if node.Kind == yaml.AliasNode {
+		// The same anchor can be valid as a dynamic map but invalid as a struct.
+		alias := optionAlias{node.Alias, typ}
+		if d.seen[alias] {
+			return ""
+		}
+		d.seen[alias] = true
+		node = node.Alias
+	}
+	if node.Kind == yaml.SequenceNode {
+		for i, child := range node.Content {
+			// YAML merge sequences contribute to the same mapping and path.
+			childType, childPath := typ, path
+			if typ.Kind() == reflect.Slice {
+				childType, childPath = typ.Elem(), fmt.Sprintf("%s[%d]", path, i)
+			}
+			if detail := d.unknownOption(child, childType, childPath); detail != "" {
+				return detail
+			}
+		}
+		return ""
+	}
+	if node.Kind != yaml.MappingNode || (typ.Kind() != reflect.Struct && typ.Kind() != reflect.Map) {
+		return ""
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		if key.ShortTag() == "!!merge" {
+			if detail := d.unknownOption(value, typ, path); detail != "" {
+				return detail
+			}
+			continue
+		}
+		name := key.Value
+		if key.Kind == yaml.AliasNode {
+			name = key.Alias.Value
+		}
+		fieldPath := strings.TrimPrefix(path+"."+name, ".")
+		fieldType, hint := optionType(typ, name)
+		if fieldType == nil {
+			// Only annotate errors reported by KnownFields. A merged key may
+			// have been overridden, so walking the syntax alone is insufficient.
+			message := fmt.Sprintf("line %d: field %s not found in type %s", key.Line, name, typ)
+			if slices.Contains(d.errors, message) {
+				return fmt.Sprintf("line %d, column %d: unknown option %q%s", key.Line, key.Column, fieldPath, hint)
+			}
+			continue
+		}
+		if detail := d.unknownOption(value, fieldType, fieldPath); detail != "" {
+			return detail
+		}
+	}
+	return ""
+}
+
+func optionType(typ reflect.Type, key string) (reflect.Type, string) {
+	if typ.Kind() == reflect.Map {
+		return typ.Elem(), ""
+	}
+	var hint string
+	for field := range typ.Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		if name == key {
+			return field.Type, ""
+		}
+		if len(name) == len(key)+1 && strings.HasPrefix(name, key) {
+			hint = fmt.Sprintf(" (did you mean %q?)", name)
+		}
+	}
+	return nil, hint
 }
 
 // applySchemaDefaults merges default method configs into each table.
