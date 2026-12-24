@@ -47,7 +47,7 @@ schemas:
         emit_result_struct_pointers: true
         emit_exact_table_names: true
       overrides:
-        rename: {display_name: Label, user_status: AccountStatus}
+        rename: {display_name: Label, user_status: AccountStatus, user_status_active: Enabled}
         columns:
           - column: users.code
             go_type: {type: Code}
@@ -58,6 +58,7 @@ schemas:
           - column: users.region
             go_type: example.org/shop/other/models.Region
     defaults:
+      constants: {include_column_names: true}
       queries_dir_prefix: queries
       output_dir_prefix: ../internal/repos
     tables:
@@ -90,6 +91,14 @@ var _ *Code = Users{}.Codes
 `)
 	write("internal/repos/users/types.go", `package users
 import models "example.org/shop/internal/domain"
+var _ models.AccountStatus = models.Enabled
+var _ TableName = TableUsers
+var _ ColumnName = ColumnUsersID
+var _ ColumnName = ColumnUsersLabel
+var _ ColumnName = ColumnUsersGroupIds
+var _ []string = UsersColumns().Strings()
+var _ string = TableUsers.String()
+var _ string = ColumnUsersID.String()
 var _ *models.Code = UserDetailsRow{}.Codes
 var _ *models.Code = UserDetailsRow{}.Alt
 `)
@@ -117,6 +126,13 @@ var _ *models.Code = UserDetailsRow{}.Alt
 	_, err = orch.Generate(t.Context(), codegen.GenerateOpts{Targets: []string{"sqlc"}})
 	require.NoError(t, err)
 	require.Equal(t, generated, read("internal/repos/users/get.sql.go"))
+
+	// Standalone models must also declare the nullable enum used by User.Status.
+	cfg.Schemas[0].Sqlc = nil
+	cfg.Schemas[0].Models.OutputDir = "../internal/standalone"
+	_, err = orch.Generate(t.Context(), codegen.GenerateOpts{Targets: []string{"models"}})
+	require.NoError(t, err)
+	write("internal/standalone/check.go", "package entities\nvar _ NullUserStatus = User{}.Status\n")
 
 	cmd := exec.CommandContext(t.Context(), "go", "build", "./...")
 	cmd.Dir = root

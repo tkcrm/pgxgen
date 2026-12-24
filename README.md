@@ -248,6 +248,22 @@ in SQL type or column overrides, for example `go_type: {type: MyCustomType}`.
 Keep their definitions in a separate Go file in the models package.
 If you omit the `models` section, sqlc generates local models as usual.
 
+### Typed SQL constants
+
+With `constants.include_column_names: true`, each repository gets a
+`constants_gen.go` file with no imports. Table and column names keep their
+original SQL values. Column lists follow schema order and return a fresh slice.
+
+```go
+table := TableUsers.String()              // "users"
+column := ColumnUsersID.String()          // "id"
+columns := UsersColumns().Strings()       // e.g. []string{"id", "email"}
+```
+
+For `shop.orders`, use `TableShopOrders`, `ColumnShopOrdersID` and
+`ShopOrdersColumns()`. To generate only a table name, set
+`constants: {include_column_names: false}` on that table.
+
 ### CRUD methods
 
 | Method         | SQL                                | sqlc type                          |
@@ -291,14 +307,14 @@ CREATE TYPE shop.order_status AS ENUM ('pending', 'shipped', 'delivered');
 
 ```yaml
 tables:
-  users:                    # public schema (default)
+  users: # public schema (default)
     primary_column: id
     crud:
       methods:
         get: {}
         create: { returning: "*" }
 
-  shop.orders:              # "shop" schema
+  shop.orders: # "shop" schema
     primary_column: id
     crud:
       methods:
@@ -318,20 +334,20 @@ This ensures no collisions when the same table name exists in different schemas.
 
 ## Commands
 
-| Command                     | Description                                            |
-| --------------------------- | ------------------------------------------------------ |
-| `pgxgen generate`           | Generate everything (crud + models + sqlc + constants) |
-| `pgxgen generate crud`      | Generate CRUD SQL only                                 |
-| `pgxgen generate models`    | Generate Go models only                                |
-| `pgxgen generate --dry-run` | Preview changes without writing                        |
-| `pgxgen schema <path>`      | Output consolidated DDL from migrations                |
-| `pgxgen fmt <path>`         | Format SQL files (with confirmation)                   |
-| `pgxgen fmt <path> --check` | Check SQL formatting (for CI, exit 1 if unformatted)   |
-| `pgxgen validate`           | Validate config and schema (for CI)                    |
-| `pgxgen watch`              | Watch schema files, regenerate on changes              |
-| `pgxgen init`               | Create config interactively                            |
-| `pgxgen example`            | Print example config with all features                 |
-| `pgxgen migrate`            | Migrate v1 config to v2                                |
+| Command                     | Description                                                                 |
+| --------------------------- | --------------------------------------------------------------------------- |
+| `pgxgen generate`           | Generate everything (crud + models + sqlc + constants)                      |
+| `pgxgen generate crud`      | Generate CRUD SQL only                                                      |
+| `pgxgen generate models`    | Generate Go models only                                                     |
+| `pgxgen generate --dry-run` | Preview changes without writing                                             |
+| `pgxgen schema <path>`      | Output consolidated DDL from migrations                                     |
+| `pgxgen fmt <path>`         | Format SQL files (with confirmation)                                        |
+| `pgxgen fmt <path> --check` | Check SQL formatting (for CI, exit 1 if unformatted)                        |
+| `pgxgen validate`           | Validate config and schema (for CI)                                         |
+| `pgxgen watch`              | Watch schema files, regenerate on changes                                   |
+| `pgxgen init`               | Create config interactively                                                 |
+| `pgxgen example`            | Print example config with all features                                      |
+| `pgxgen migrate`            | Migrate v1 config to v2                                                     |
 | `pgxgen update`             | Self-update to latest release (`brew upgrade pgxgen` for Homebrew installs) |
 
 ## Schema dump
@@ -362,6 +378,37 @@ pgxgen fmt . -e mysql                           # MySQL dialect
 ```
 
 Supports PostgreSQL (default), MySQL, and SQLite dialects. Preserves comments, handles dollar-quoting (PostgreSQL), backtick identifiers (MySQL).
+
+## Migrating to v0.6.0
+
+Keep your v2 YAML configuration and run `pgxgen generate`. Update handwritten Go
+callers and run `go mod tidy` to remove `github.com/gobeam/stringy` if unused.
+There are no compatibility aliases.
+
+| Previous API                            | v0.6.0                                                                |
+| --------------------------------------- | --------------------------------------------------------------------- |
+| `TableNameUsers`                        | `TableUsers`                                                          |
+| `ColumnNameUsersId`                     | `ColumnUsersID`                                                       |
+| `UsersColumnNames()`                    | `UsersColumns()`                                                      |
+| `ColumnName.StructName()`               | Removed. Use the model field directly or provide an explicit mapping. |
+| `utils.ToPascalCase`                    | Removed. Use the generated identifiers directly.                      |
+| `GetCategorie`                          | `GetCategory`                                                         |
+| `Exist` with `exclude_table_name: true` | `Exists`                                                              |
+| Standalone model field `RoleIDs`        | `RoleIds`                                                             |
+
+Models, enums, constants and generated CRUD names use sqlc-style word boundaries.
+Only the complete lowercase word `id` becomes `ID`. For example, `identity`
+becomes `Identity`, `api_key` becomes `ApiKey` and `user_id` becomes `UserID`.
+
+Explicit CRUD method names take precedence. Generated methods singularize the
+table for single-record operations and batch creates. `find` and `total` keep
+the original table name. Use `sqlc.overrides.rename` to control identifier
+spelling. The lookup key for a column is its SQL name. Table constants use
+the table key with dots replaced by underscores. Singularized model and CRUD
+names use the singular key. Enum types and values have separate keys, such as
+`user_status` and `user_status_active`. Use exported Go names for models and fields.
+If you already define a nullable enum wrapper, list it in `models.custom_types`
+to suppress generation of that type.
 
 ## Migration from v1
 
@@ -396,11 +443,11 @@ to `master` and pushes to `master`.
 ## Releasing
 
 Either run **Actions → Release → Run workflow** on `master` with the version
-(for example `v0.5.13`): the run tags the head of `master` itself once the
+(for example `v0.6.0`): the run tags the head of `master` itself once the
 tests pass. Or push a `v*` tag:
 
 ```bash
-git tag v0.5.13 && git push origin v0.5.13
+git tag v0.6.0 && git push origin v0.6.0
 ```
 
 The [Release](.github/workflows/release.yml) workflow tests the tag, builds the

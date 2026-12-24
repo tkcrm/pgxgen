@@ -388,3 +388,12 @@ func TestPostgresVoidAndAny(t *testing.T) {
 		t.Errorf("any = %q, want any", got)
 	}
 }
+
+func TestPostgresEnumNameResolution(t *testing.T) {
+	enums := []*catalog.Enum{{Name: "user_id", Schema: "shop"}, {Name: "user_id", Schema: "public"}}
+	for typ, want := range map[string]string{"user_id": "UserID", "public.user_id": "UserID", "shop.user_id": "ShopUserID", "other.user_id": "any"} {
+		if got := new(postgresMapper).GoType(col(typ, true), enums, Options{}); got != want {
+			t.Errorf("GoType(%q) = %q, want %q", typ, got, want)
+		}
+	}
+}

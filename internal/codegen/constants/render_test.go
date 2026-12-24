@@ -1,99 +1,72 @@
 package constants
 
 import (
-	"bytes"
-	"go/format"
+	"go/ast"
+	"go/constant"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestRenderConstants_TableNamesDoNotImportColumnDependencies(t *testing.T) {
-	params := ConstantsParams{
-		Package: "repo_countries",
-		Tables: []ConstantsTableNamesParamsItem{
-			{NamePreffix: "Countries", Name: "countries", BareTableName: "countries"},
-		},
+func TestRender(t *testing.T) {
+	data, err := render("store", []table{
+		{name: "orders", goName: "Orders", columns: []column{{"id", "ID"}, {"total", "Total"}}},
+		{name: "shop.orders", goName: "ShopOrders", columns: []column{{"id", "ID"}, {"amount", "Amount"}}},
+		{name: "countries", goName: "Countries"},
+	})
+	require.NoError(t, err)
+	src := string(data)
+	require.NotContains(t, src, "import")
+	require.NotContains(t, src, "StructName")
+	require.NotContains(t, src, "TableNameOrders")
+	require.NotContains(t, src, "ColumnNameOrders")
+	require.NotContains(t, src, "OrdersColumnNames")
+	require.NotContains(t, src, "CountriesColumns")
+	require.Contains(t, src, "func OrdersColumns() ColumnNames {\n\treturn ColumnNames{\n\t\tColumnOrdersID,\n\t\tColumnOrdersTotal,\n\t}")
+	require.Contains(t, src, "func ShopOrdersColumns() ColumnNames {\n\treturn ColumnNames{\n\t\tColumnShopOrdersID,\n\t\tColumnShopOrdersAmount,\n\t}")
+
+	files := token.NewFileSet()
+	file, err := parser.ParseFile(files, "constants_gen.go", data, 0)
+	require.NoError(t, err)
+	pkg, err := new(types.Config).Check("store", files, []*ast.File{file}, nil)
+	require.NoError(t, err)
+	for name, value := range map[string]string{
+		"TableOrders": "orders", "TableShopOrders": "shop.orders", "TableCountries": "countries",
+		"ColumnOrdersID": "id", "ColumnShopOrdersID": "id", "ColumnShopOrdersAmount": "amount",
+	} {
+		obj, ok := pkg.Scope().Lookup(name).(*types.Const)
+		require.True(t, ok, name)
+		require.Equal(t, value, constant.StringVal(obj.Val()))
 	}
-
-	var buf bytes.Buffer
-	err := RenderConstants(params, &buf)
-	require.NoError(t, err)
-
-	output := buf.String()
-	assert.NotContains(t, output, "import (")
-	assert.NotContains(t, output, "github.com/gobeam/stringy")
-	assert.NotContains(t, output, `"strings"`)
-	assert.Contains(t, output, `TableNameCountries TableName = "countries"`)
-
-	_, err = format.Source(buf.Bytes())
-	require.NoError(t, err)
 }
 
-func TestRenderConstants_SameNamedTablesInDifferentSchemas(t *testing.T) {
-	params := ConstantsParams{
-		Package: "store",
-		Tables: []ConstantsTableNamesParamsItem{
-			{NamePreffix: "Orders", Name: "orders", BareTableName: "orders"},
-			{NamePreffix: "ShopOrders", Name: "shop.orders", BareTableName: "shop_orders"},
-		},
-		ColumnNames: []ConstantsColumnNamesParamsItem{
-			{TableName: "orders", NamePreffix: "OrdersId", Name: "id"},
-			{TableName: "orders", NamePreffix: "OrdersTotal", Name: "total"},
-			{TableName: "shop.orders", NamePreffix: "ShopOrdersId", Name: "id"},
-			{TableName: "shop.orders", NamePreffix: "ShopOrdersAmount", Name: "amount"},
-		},
-	}
-
-	var buf bytes.Buffer
-	err := RenderConstants(params, &buf)
+func TestRenderTableOnly(t *testing.T) {
+	data, err := render("store", []table{{name: "countries", goName: "Countries"}})
 	require.NoError(t, err)
-	output := buf.String()
-
-	// Distinct table name constants
-	assert.Contains(t, output, `TableNameOrders TableName = "orders"`)
-	assert.Contains(t, output, `TableNameShopOrders TableName = "shop.orders"`)
-
-	// Distinct column name constants — no collision
-	assert.Contains(t, output, `ColumnNameOrdersId ColumnName = "id"`)
-	assert.Contains(t, output, `ColumnNameOrdersTotal ColumnName = "total"`)
-	assert.Contains(t, output, `ColumnNameShopOrdersId ColumnName = "id"`)
-	assert.Contains(t, output, `ColumnNameShopOrdersAmount ColumnName = "amount"`)
-
-	// Distinct ColumnNames() functions
-	assert.Contains(t, output, "func OrdersColumnNames() ColumnNames {")
-	assert.Contains(t, output, "func ShopOrdersColumnNames() ColumnNames {")
-
-	// Each function returns only its own columns
-	// OrdersColumnNames should contain OrdersId, OrdersTotal
-	// ShopOrdersColumnNames should contain ShopOrdersId, ShopOrdersAmount
-	assert.Contains(t, output, "ColumnNameOrdersId,\nColumnNameOrdersTotal,")
-	assert.Contains(t, output, "ColumnNameShopOrdersId,\nColumnNameShopOrdersAmount,")
+	require.Contains(t, string(data), `TableCountries TableName = "countries"`)
+	require.NotContains(t, string(data), "import")
+	require.NotContains(t, string(data), "Column")
 }
 
-func TestRenderConstants_SingleSchemaUnchanged(t *testing.T) {
-	params := ConstantsParams{
-		Package: "store",
-		Tables: []ConstantsTableNamesParamsItem{
-			{NamePreffix: "Users", Name: "users", BareTableName: "users"},
-		},
-		ColumnNames: []ConstantsColumnNamesParamsItem{
-			{TableName: "users", NamePreffix: "UsersId", Name: "id"},
-			{TableName: "users", NamePreffix: "UsersName", Name: "name"},
-		},
+func TestRenderInvalidNames(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		tables []table
+		want   string
+	}{
+		{"empty table", []table{{name: "---"}}, "empty Go identifier"},
+		{"empty column", []table{{"x", "X", []column{{"---", ""}}}}, "empty Go identifier"},
+		{"invalid rename", []table{{name: "x", goName: "In-valid"}}, "invalid Go identifier"},
+		{"reserved type", []table{{name: "name", goName: "Name"}}, "TableName"},
+		{"schema prefix", []table{{name: "shop_orders", goName: "ShopOrders"}, {name: "shop.orders", goName: "ShopOrders"}}, "TableShopOrders"},
+		{"across tables", []table{{"a", "A", []column{{"b_id", "BID"}}}, {"a_b", "AB", []column{{"id", "ID"}}}}, "ColumnABID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := render("store", tc.tables)
+			require.ErrorContains(t, err, tc.want)
+		})
 	}
-
-	var buf bytes.Buffer
-	err := RenderConstants(params, &buf)
-	require.NoError(t, err)
-	output := buf.String()
-
-	assert.Contains(t, output, `"strings"`)
-	assert.Contains(t, output, `"github.com/gobeam/stringy"`)
-
-	// Plain table — no schema prefix
-	assert.Contains(t, output, `TableNameUsers TableName = "users"`)
-	assert.Contains(t, output, `ColumnNameUsersId ColumnName = "id"`)
-	assert.Contains(t, output, "func UsersColumnNames() ColumnNames {")
 }

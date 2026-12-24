@@ -24,6 +24,14 @@ type SchemaConfig struct {
 	CustomQueries []CustomQueryConfig    `yaml:"custom_queries,omitempty"`
 }
 
+// Renames returns the explicit SQL-to-Go names shared by the generators.
+func (s *SchemaConfig) Renames() map[string]string {
+	if s.Sqlc == nil || s.Sqlc.Overrides == nil {
+		return nil
+	}
+	return s.Sqlc.Overrides.Rename
+}
+
 // ModelsConfig defines Go model generation settings.
 type ModelsConfig struct {
 	OutputDir             string               `yaml:"output_dir" validate:"required"`

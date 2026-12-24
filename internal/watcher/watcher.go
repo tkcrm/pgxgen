@@ -63,13 +63,9 @@ func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPat
 			debounceTimer = time.AfterFunc(debounceDelay, func() {
 				l.Infof("change detected: %s, regenerating...", filepath.Base(event.Name))
 				orch := codegen.NewOrchestrator(l, cfg, configPath)
-				results, err := orch.Generate(ctx, codegen.GenerateOpts{})
+				_, err := orch.Generate(ctx, codegen.GenerateOpts{})
 				if err != nil {
 					l.Infof("generate error: %s", err)
-					return
-				}
-				if err := codegen.WriteResults(results, false); err != nil {
-					l.Infof("write error: %s", err)
 					return
 				}
 				l.Info("regeneration complete")
