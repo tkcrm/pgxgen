@@ -11,12 +11,24 @@ import (
 	"github.com/tkcrm/pgxgen/internal/config"
 )
 
+// ValidateTableColumns checks the structural columns used across targets.
+func (g *Generator) ValidateTableColumns(t config.TableConfig, columns []string) error {
+	id := identifiers{dialect: g.eng.Name(), columns: columns}
+	if t.PrimaryColumn != "" && !id.hasColumn(t.PrimaryColumn) {
+		return fmt.Errorf("primary_column %q not found", t.PrimaryColumn)
+	}
+	if t.SoftDelete != nil && !id.hasColumn(t.SoftDelete.Column) {
+		return fmt.Errorf("soft_delete.column %q not found", t.SoftDelete.Column)
+	}
+	return nil
+}
+
 // ValidateMethods checks effective settings before rendering templates.
 // Reuse template data construction for method support and placeholder checks.
 func (g *Generator) ValidateMethods(key, schema string, table config.TableConfig, defaults *config.CrudDefaultsConfig, columns []string) error {
 	parts := config.ParseTableKey(key)
 	names := make(naming.Scope)
-	refs := tableReferences{schema: schema, table: parts.Table, columns: columns}
+	refs := identifiers{dialect: g.eng.Name(), columns: columns, table: config.TableKeyParts{Schema: schema, Table: parts.Table}}
 	for _, name := range slices.Sorted(maps.Keys(table.Crud.Methods)) {
 		m := table.Crud.Methods[name]
 		if m == nil {
@@ -38,8 +50,11 @@ func (g *Generator) ValidateMethods(key, schema string, table config.TableConfig
 				return errors.New("crud.methods.update.skip_columns leaves an empty SET clause")
 			}
 		}
-		if err := refs.validateReturning(data.Returning); err != nil {
-			return fmt.Errorf("crud.methods.%s.returning: %w", name, err)
+		if data.Returning != "" {
+			// Validate the configured names before dialect-specific quoting.
+			if err := refs.validateReturning(m.Returning); err != nil {
+				return fmt.Errorf("crud.methods.%s.returning: %w", name, err)
+			}
 		}
 		if err := names.Declare(data.MethodName, key+"."+name); err != nil {
 			return fmt.Errorf("crud.methods.%s.name: %w", name, err)
@@ -48,19 +63,14 @@ func (g *Generator) ValidateMethods(key, schema string, table config.TableConfig
 	return nil
 }
 
-type tableReferences struct {
-	schema, table string
-	columns       []string
-}
-
-func (r tableReferences) validateColumns(m *config.MethodConfig) error {
+func (r identifiers) validateColumns(m *config.MethodConfig) error {
 	for i, col := range m.SkipColumns {
-		if !slices.Contains(r.columns, col) {
+		if !r.hasColumn(col) {
 			return fmt.Errorf("skip_columns[%d] %q not found", i, col)
 		}
 	}
 	for _, col := range slices.Sorted(maps.Keys(m.ColumnValues)) {
-		if !slices.Contains(r.columns, col) {
+		if !r.hasColumn(col) {
 			return fmt.Errorf("column_values key %q not found", col)
 		}
 		if strings.TrimSpace(m.ColumnValues[col]) == "" {
@@ -83,26 +93,29 @@ func (r tableReferences) validateColumns(m *config.MethodConfig) error {
 	return nil
 }
 
-func (r tableReferences) validateReference(expr string) error {
-	if slices.Contains(r.columns, expr) {
+func (r identifiers) validateReference(expr string) error {
+	if r.hasColumn(expr) {
 		return nil
 	}
 	expr = strings.TrimSpace(expr)
 	if expr == "" {
 		return errors.New("cannot be blank")
 	}
-	return r.checkReference(expr, ColumnReference(expr, r.columns))
+	return r.checkReference(expr, r.referenceParts(expr))
 }
 
-func (r tableReferences) checkReference(expr string, ref []string) error {
+func (r identifiers) checkReference(expr string, ref []string) error {
 	n := len(ref)
 	if n == 0 {
 		return nil
 	}
-	if (n >= 2 && ref[n-2] != r.table) || (n == 3 && ref[0] != r.schema) {
-		return fmt.Errorf("column %q does not refer to table %q", expr, r.table)
+	if (n >= 2 && ref[n-2] != r.table.Table) || (n == 3 && ref[0] != r.table.Schema) {
+		return fmt.Errorf("column %q does not refer to table %q", expr, r.table.Table)
 	}
-	if !slices.Contains(r.columns, ref[n-1]) {
+	if n > 1 && ref[n-1] == "*" {
+		return nil
+	}
+	if !r.hasColumn(ref[n-1]) {
 		return fmt.Errorf("column %q not found", expr)
 	}
 	return nil
@@ -110,8 +123,8 @@ func (r tableReferences) checkReference(expr string, ref []string) error {
 
 // Only validate a list consisting entirely of column references. Commas can
 // also occur inside SQL functions, strings and other expressions.
-func (r tableReferences) validateReturning(value string) error {
-	if value == "" || slices.Contains(r.columns, value) {
+func (r identifiers) validateReturning(value string) error {
+	if value == "" || r.hasColumn(value) {
 		return nil
 	}
 	var invalid error
@@ -123,7 +136,7 @@ func (r tableReferences) validateReturning(value string) error {
 		if part == "" {
 			return errors.New("empty column")
 		}
-		ref := ColumnReference(part, r.columns)
+		ref := r.referenceParts(part)
 		if len(ref) == 0 {
 			return nil
 		}

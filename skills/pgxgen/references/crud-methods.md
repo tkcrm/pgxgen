@@ -48,6 +48,38 @@ the defaults become `Create`, `Get`, `Exists`, etc. Use distinct names for
 methods sharing a query directory. A qualified table such as `shop.orders`
 produces `GetShopOrder` and `FindShopOrders`.
 
+## SQL names and expressions
+
+Use the names from your schema without SQL delimiters. pgxgen quotes reserved
+words, mixed-case names and names containing punctuation. PostgreSQL and
+SQLite use double quotes. MySQL uses backticks. Each part of a qualified
+name is escaped separately. For example, a PostgreSQL table named
+`Sales.order` with a column named `select` produces SQL such as
+
+```sql
+INSERT INTO "Sales"."order" ("select") VALUES ($1);
+```
+
+This also applies to primary and soft-delete columns, simple references in
+`where` keys and `order.by`, and column lists in `returning`. The wildcard
+`*` stays a wildcard. A column name containing a dot takes precedence over
+a qualified reference when it matches the catalog exactly. MySQL column
+options accept differences in case. An unquoted SQLite column rename keeps
+its original bare spelling so sqlc can match the renamed column.
+
+Write expressions as SQL, including any required quotes. For example, use
+`lower("select")` for a PostgreSQL expression. pgxgen passes through
+`column_values` expressions, comparison operators and values,
+`where_additional`, and handwritten queries. If a `returning` list includes
+an expression, write the entire list as SQL, such as
+`"select", coalesce("Title", 'untitled')`.
+
+Custom CRUD templates receive SQL-ready identifiers in `{{ .TableName }}`,
+`{{ .PrimaryColumn }}`, `{{ .SoftDeleteColumn }}` and each column's `.Name`.
+Use them directly without adding another pair of quotes. The same applies
+to `joinNames` and `joinSetClauses`. Quoting leaves template text, generated
+Go names and the values of Go constants unchanged.
+
 ## Writes
 
 **Every update and delete, including soft delete, needs a filter by default.**

@@ -191,7 +191,7 @@ func (o *Orchestrator) generateCrud(input *schemaInput) ([]GenerationResult, err
 		goName := parts.GoName()
 		outputPath := input.crudPaths[tableName]
 		names := input.queryScopes[outputPath]
-		data, err := gen.GenerateTable(parts.SQLTableName(), goName, tableConfig, defaultCrud, columns, names)
+		data, err := gen.ForTable(cat.FindTable(tableName)).GenerateTable(parts.SQLTableName(), goName, tableConfig, defaultCrud, columns, names)
 		if err != nil {
 			return nil, fmt.Errorf("generate table %s: %w", tableName, err)
 		}

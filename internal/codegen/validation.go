@@ -208,11 +208,8 @@ func (o *Orchestrator) validateSchema(in *schemaInput, check *validator.Validate
 func (o *Orchestrator) validateTable(in *schemaInput, key string, columns []string, gen *crud.Generator, opts GenerateOpts) error {
 	s := in.schema
 	t := s.Tables[key]
-	if t.PrimaryColumn != "" && !slices.Contains(columns, t.PrimaryColumn) {
-		return fmt.Errorf("primary_column %q not found", t.PrimaryColumn)
-	}
-	if t.SoftDelete != nil && !slices.Contains(columns, t.SoftDelete.Column) {
-		return fmt.Errorf("soft_delete.column %q not found", t.SoftDelete.Column)
+	if err := gen.ValidateTableColumns(t, columns); err != nil {
+		return err
 	}
 
 	sqlc := s.Sqlc != nil && o.shouldRun("sqlc", opts)
