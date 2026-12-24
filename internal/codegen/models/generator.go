@@ -112,18 +112,28 @@ func renderModelsRaw(
 		return renames.Resolve(key)
 	}
 
+	skipped, err := skippedEnums(cfg.SkipEnums, cat)
+	if err != nil {
+		return nil, err
+	}
+	if len(skipped) != 0 {
+		mapOpts.UsedEnumTypes = make(map[*catalog.Enum][]string)
+	}
 	mapOpts.EnumNames = make(map[*catalog.Enum]string)
 	enumKeys := make(map[*catalog.Enum]string)
-	var enums []*catalog.Enum
+	var enums, declarations []*catalog.Enum
 	var tables, views []model
 	for _, schema := range cat.Schemas {
 		for _, e := range schema.Enums {
-			if !slices.Contains(cfg.SkipEnums, e.Name) {
-				key := naming.Qualified(e.Name, schema.Name, cat.DefaultSchema)
-				enumKeys[e] = key
-				mapOpts.EnumNames[e] = renames.Resolve(key)
-				enums = append(enums, e)
+			// Handwritten enum types still participate in field type resolution.
+			key := naming.Qualified(e.Name, schema.Name, cat.DefaultSchema)
+			mapOpts.EnumNames[e] = renames.Resolve(key)
+			enums = append(enums, e)
+			if skipped[e] {
+				continue
 			}
+			enumKeys[e] = key
+			declarations = append(declarations, e)
 		}
 		prefix := cmp.Or(schema.Name, cat.DefaultSchema)
 		if prefix != "" {
@@ -142,8 +152,7 @@ func renderModelsRaw(
 	}
 
 	// Keep catalog order for type resolution when multiple schemas define the same enum.
-	sortedEnums := slices.Clone(enums)
-	slices.SortFunc(sortedEnums, func(a, b *catalog.Enum) int {
+	slices.SortFunc(declarations, func(a, b *catalog.Enum) int {
 		return cmp.Compare(mapOpts.EnumNames[a], mapOpts.EnumNames[b])
 	})
 	byName := func(a, b model) int { return cmp.Compare(a.goName, b.goName) }
@@ -153,7 +162,7 @@ func renderModelsRaw(
 	var body bytes.Buffer
 	names := make(naming.Scope)
 	imports := &modelImports{driver: mapOpts.SqlPackage, names: names, byPath: make(map[string]packageImport)}
-	for _, e := range sortedEnums {
+	for _, e := range declarations {
 		name := mapOpts.EnumNames[e]
 		if err := renderEnum(&body, names, renames, enumKeys[e], name, e); err != nil {
 			return nil, err
@@ -175,6 +184,19 @@ func renderModelsRaw(
 		}
 		if err := m.render(&body, imports, cfg, mapper, enums, mapOpts, sqlcOverrides, sqlcDefaults, renames); err != nil {
 			return nil, err
+		}
+	}
+
+	// Only fields that still use a handwritten enum after overrides need
+	// its name. Check both model declarations and package aliases.
+	for _, e := range enums {
+		if !skipped[e] {
+			continue
+		}
+		for _, name := range mapOpts.UsedEnumTypes[e] {
+			if err := names.DeclareExported(name, e.Schema+"."+e.Name); err != nil {
+				return nil, fmt.Errorf("models.skip_enums: %w", err)
+			}
 		}
 	}
 
@@ -200,6 +222,35 @@ func renderModelsRaw(
 	buf.Write(body.Bytes())
 
 	return buf.Bytes(), nil
+}
+
+// A bare name matches every schema. An entry such as shop.status can
+// also mean a literal enum name containing a dot.
+func skippedEnums(keys []string, cat *catalog.Catalog) (map[*catalog.Enum]bool, error) {
+	skipped := make(map[*catalog.Enum]bool)
+	for _, key := range keys {
+		var matched, alternative string
+		for _, schema := range cat.Schemas {
+			for _, e := range schema.Enums {
+				qualified := schema.Name + "." + e.Name
+				var other string
+				switch key {
+				case e.Name:
+					other = qualified
+				case qualified:
+					other = e.Name
+				default:
+					continue
+				}
+				if matched != "" && matched != e.Name {
+					return nil, fmt.Errorf("ambiguous models.skip_enums entry %q: use %q or %q (bare names match all schemas)", key, alternative, other)
+				}
+				matched, alternative = e.Name, other
+				skipped[e] = true
+			}
+		}
+	}
+	return skipped, nil
 }
 
 func renderEnum(buf *bytes.Buffer, names naming.Scope, renames naming.Renames, key, typeName string, enum *catalog.Enum) error {

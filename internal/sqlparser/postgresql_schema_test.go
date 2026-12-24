@@ -244,3 +244,37 @@ func TestPostgresEnumLookupScope(t *testing.T) {
 	require.Equal(t, map[string]bool{"money": true, "mood": false}, p.builtins)
 	require.Len(t, p.implicitEnums, 2)
 }
+
+func TestSerialColumnAndEnum(t *testing.T) {
+	for _, serial := range []string{"serial", "serial4", "smallserial", "serial2", "bigserial", "serial8"} {
+		t.Run(serial, func(t *testing.T) {
+			sql := fmt.Sprintf(`
+CREATE SCHEMA shop;
+CREATE TYPE public.%[1]s AS ENUM ('v');
+CREATE TABLE shop.t (id %[1]s PRIMARY KEY, state public.%[1]s DEFAULT 'v'::%[1]s, old text);
+ALTER TABLE shop.t ADD COLUMN extra %[1]s;
+ALTER TABLE shop.t ALTER COLUMN old TYPE %[1]s USING old::%[1]s;
+`, serial)
+			ddl := pgSchemaDDL(t, sql)
+			require.Contains(t, ddl, `"id" `+serial)
+			require.Contains(t, ddl, `"extra" `+serial)
+			require.Contains(t, ddl, `"state" public.`+serial+` DEFAULT 'v'::public.`+serial)
+			require.Contains(t, ddl, `"old" public.`+serial)
+			require.Equal(t, ddl, pgSchemaDDL(t, ddl))
+		})
+	}
+}
+
+func TestSerialEnumAlterType(t *testing.T) {
+	const sql = `
+CREATE TYPE public.serial AS ENUM ('v');
+CREATE TABLE t (id serial, state text, history public.serial[]);
+ALTER TABLE t ALTER COLUMN state TYPE serial USING state::serial;`
+	ddl := pgSchemaDDL(t, sql)
+	require.Contains(t, ddl, `"id" serial NOT NULL`)
+	require.Contains(t, ddl, `"state" public.serial`)
+	require.Contains(t, ddl, `"history" public.serial[]`)
+	require.Equal(t, ddl, pgSchemaDDL(t, ddl))
+	_, err := newPostgresParser().ParseSchema([]string{writeTemp(t, sql+"ALTER TABLE t ADD COLUMN bad serial[];")})
+	require.ErrorContains(t, err, "array of serial")
+}

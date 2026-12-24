@@ -15,6 +15,18 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 	driver := parseDriver(opts.SqlPackage)
 	emitPointersForNull := (driver == driverPGXV4 || driver == driverPGXV5) && opts.EmitPointersForNull
 
+	// The parser has resolved PostgreSQL schema and case. Match exactly
+	// before normalizing built-ins such as text and their aliases.
+	if ref := col.TypeRef; ref.Name != "" {
+		for _, e := range enums {
+			if e.Schema == ref.Schema && e.Name == ref.Name {
+				return opts.enumType(e, notNull)
+			}
+		}
+		// Never reinterpret a known type as a similarly named enum.
+		enums = nil
+	}
+
 	switch columnType {
 	case "serial", "serial4", "pg_catalog.serial4":
 		if notNull {
@@ -380,8 +392,7 @@ func (m *postgresMapper) GoType(col *catalog.Column, enums []*catalog.Enum, opts
 		return "any"
 
 	default:
-		// Match the requested schema first, including the default schema for
-		// unqualified types. The Go declaration order must not affect lookup.
+		// Legacy callers may only provide a flattened SQL type.
 		schema, name, qualified := strings.CutLast(columnType, ".")
 		if !qualified {
 			schema, name = cmp.Or(opts.DefaultSchema, "public"), columnType
