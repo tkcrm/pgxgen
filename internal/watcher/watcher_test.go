@@ -56,10 +56,15 @@ func watchConfig(paths ...string) *config.V2Config {
 
 func startWatch(t *testing.T, root string, paths ...string) *watchLog {
 	t.Helper()
+	return startWatchConfig(t, filepath.Join(root, "pgxgen.yaml"), paths...)
+}
+
+func startWatchConfig(t *testing.T, path string, paths ...string) *watchLog {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	log := &watchLog{Logger: logger.New(), events: make(chan string, 100)}
 	done := make(chan error, 1)
-	go func() { done <- Watch(ctx, log, watchConfig(paths...), filepath.Join(root, "pgxgen.yaml")) }()
+	go func() { done <- Watch(ctx, log, watchConfig(paths...), path) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -182,7 +187,7 @@ func TestWatchInputs(t *testing.T) {
 		{"nested/other.sql", fsnotify.Write, false},
 	} {
 		event := fsnotify.Event{Name: filepath.Join(dir, tc.name), Op: tc.op}
-		require.Equal(t, tc.want, inputs.relevant(event), event.String())
+		require.Equal(t, tc.want, inputs.eventPath(event) != "", event.String())
 	}
 }
 
@@ -200,8 +205,8 @@ func TestWatchFileSymlink(t *testing.T) {
 	for _, path := range []string{target, link} {
 		parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 		require.NoError(t, err)
-		require.True(t, inputs.relevant(fsnotify.Event{Name: filepath.Join(parent, filepath.Base(path)), Op: fsnotify.Create}))
-		require.False(t, inputs.relevant(fsnotify.Event{Name: filepath.Join(parent, "other.sql"), Op: fsnotify.Create}))
+		require.NotEmpty(t, inputs.eventPath(fsnotify.Event{Name: filepath.Join(parent, filepath.Base(path)), Op: fsnotify.Create}))
+		require.Empty(t, inputs.eventPath(fsnotify.Event{Name: filepath.Join(parent, "other.sql"), Op: fsnotify.Create}))
 	}
 }
 

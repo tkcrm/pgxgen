@@ -24,7 +24,11 @@ func TestWatchAutoCleanInterrupt(t *testing.T) { testInterrupt(t, "watch", true)
 func testInterrupt(t *testing.T, command string, autoClean bool) {
 	t.Helper()
 	if os.Getenv("PGXGEN_TEST_INTERRUPT") == "child" {
-		err := cli.NewApp("test").Run(t.Context(), []string{"pgxgen", command})
+		args := []string{"pgxgen", command}
+		if autoClean {
+			args = []string{"pgxgen", "--config", os.Getenv("PGXGEN_TEST_CONFIG"), command}
+		}
+		err := cli.NewApp("test").Run(t.Context(), args)
 		if command == "watch" {
 			require.NoError(t, err)
 		} else {
@@ -49,11 +53,13 @@ schemas:
     tables: {users: {queries_dir: queries.sql, output_dir: store}}
 `, autoClean)
 	write("schema.sql", "CREATE TABLE users (id INTEGER PRIMARY KEY);")
+	configName := "pgxgen.yaml"
 	if autoClean {
+		configName = "external.yaml"
 		// Seed a real manifest with a query output the next run must retire.
 		write("old.sql", "-- name: Previous :one\nSELECT id FROM users LIMIT 1;\n")
-		write("pgxgen.yaml", strings.Replace(project, "queries.sql", "old.sql", 1))
-		err := cli.NewApp("test").Run(t.Context(), []string{"pgxgen", "--config", filepath.Join(root, "pgxgen.yaml"), "generate"})
+		write(configName, strings.Replace(project, "queries.sql", "old.sql", 1))
+		err := cli.NewApp("test").Run(t.Context(), []string{"pgxgen", "--config", filepath.Join(root, configName), "generate"})
 		require.NoError(t, err)
 		require.FileExists(t, filepath.Join(root, "store", "old.sql.go"))
 	} else {
@@ -62,7 +68,7 @@ schemas:
 		require.NoError(t, os.Mkdir(filepath.Join(root, "models"), 0o700))
 		write("models/models.go", "package models\n")
 	}
-	write("pgxgen.yaml", project)
+	write(configName, project)
 	snapshot := func() map[string]string {
 		t.Helper()
 		files := make(map[string]string)
@@ -96,6 +102,12 @@ schemas:
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^"+t.Name()+"$")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "PGXGEN_TEST_INTERRUPT=child")
+	if autoClean {
+		// Launch from outside the project and reload a non-default filename.
+		cmd.Dir = t.TempDir()
+		path := filepath.Join(root, configName)
+		cmd.Env = append(cmd.Env, "PGXGEN_TEST_CONFIG="+path)
+	}
 	cmd.Stdout, cmd.Stderr = log, log
 	require.NoError(t, cmd.Start())
 	defer func() {
@@ -109,7 +121,12 @@ schemas:
 			output, _ := os.ReadFile(log.Name())
 			return strings.Contains(string(output), "watching for changes")
 		}, 5*time.Second, 10*time.Millisecond)
-		write("schema.sql", "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);")
+		if autoClean {
+			write("changed.sql", "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);")
+			write(configName, strings.Replace(project, "schema.sql", "changed.sql", 1))
+		} else {
+			write("schema.sql", "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);")
+		}
 	}
 	require.Eventually(t, func() bool {
 		files, _ := filepath.Glob(filepath.Join(root, ".pgxgen", "sqlc-run-*.yaml"))

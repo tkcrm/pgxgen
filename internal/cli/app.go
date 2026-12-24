@@ -402,7 +402,7 @@ schemas:
 func newWatchCmd(l logger.Logger) *cli.Command {
 	return &cli.Command{
 		Name:  "watch",
-		Usage: "Watch schema files and regenerate on changes",
+		Usage: "Regenerate when the configuration or SQL schema changes",
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			configPath := cmd.String("config")
 			cfg, err := loadV2Config(cmd)

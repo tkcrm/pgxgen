@@ -16,6 +16,9 @@ func ResolveSchemaFiles(schemaPath string) ([]string, error) {
 	}
 
 	if !info.IsDir() {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("expected a regular schema file at %q", schemaPath)
+		}
 		return []string{schemaPath}, nil
 	}
 
@@ -30,7 +33,17 @@ func ResolveSchemaFiles(schemaPath string) ([]string, error) {
 			continue
 		}
 		if IsMigrationFile(e.Name()) {
-			files = append(files, filepath.Join(schemaPath, e.Name()))
+			path := filepath.Join(schemaPath, e.Name())
+			if !e.Type().IsRegular() {
+				info, err := os.Stat(path)
+				if err != nil {
+					return nil, err
+				}
+				if !info.Mode().IsRegular() {
+					return nil, fmt.Errorf("expected a regular schema file at %q", path)
+				}
+			}
+			files = append(files, path)
 		}
 	}
 

@@ -18,8 +18,9 @@ const debounceDelay = 500 * time.Millisecond
 
 type registrations struct {
 	*fsnotify.Watcher
-	inputs watchInputs
-	links  *time.Ticker
+	inputs  watchInputs
+	links   *time.Ticker
+	written generatedSQL // worker writes, event loop reads after completion
 }
 
 // Build a complete replacement before closing any existing registration.
@@ -29,12 +30,26 @@ func (r *registrations) replace(inputs watchInputs) error {
 	if err != nil {
 		return err
 	}
+	if err := register(w, inputs, nil); err != nil {
+		_ = w.Close()
+		return err
+	}
+	r.install(w, inputs)
+	return nil
+}
+
+func register(w *fsnotify.Watcher, inputs, existing watchInputs) error {
 	for _, dir := range slices.Sorted(maps.Keys(inputs)) {
-		if err := w.Add(dir); err != nil {
-			_ = w.Close()
-			return fmt.Errorf("watch schema directory %q: %w", dir, err)
+		if existing[dir] == nil {
+			if err := w.Add(dir); err != nil {
+				return fmt.Errorf("watch directory %q: %w", dir, err)
+			}
 		}
 	}
+	return nil
+}
+
+func (r *registrations) install(w *fsnotify.Watcher, inputs watchInputs) {
 	if r.Watcher != nil {
 		_ = r.Close()
 	}
@@ -44,7 +59,6 @@ func (r *registrations) replace(inputs watchInputs) error {
 	if inputs.hasLinks() {
 		r.links = time.NewTicker(debounceDelay)
 	}
-	return nil
 }
 
 func (r *registrations) Close() error {
@@ -62,16 +76,20 @@ func (r *registrations) checkLinks() <-chan time.Time {
 	return r.links.C
 }
 
-// Watch watches schema files and directories and regenerates on changes.
+// Watch regenerates after the configuration or a schema changes.
 func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPath string) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	loadInputs := func() (watchInputs, error) { return resolveInputs(configPath, cfg.Schemas) }
-	inputs, err := loadInputs()
+	inputs, err := resolveInputs(configPath, cfg.Schemas)
 	if err != nil {
 		return err
 	}
+	var w registrations
+	if err := w.replace(inputs); err != nil {
+		return err
+	}
+	defer func() { _ = w.Close() }()
 	orch := codegen.NewOrchestrator(l, cfg, configPath)
 	err = orch.ValidateContext(ctx)
 	if ctx.Err() != nil {
@@ -80,19 +98,32 @@ func Watch(ctx context.Context, l logger.Logger, cfg *config.V2Config, configPat
 	if err != nil {
 		return err
 	}
-
-	var w registrations
-	if err := w.replace(inputs); err != nil {
-		return err
-	}
-	defer func() { _ = w.Close() }()
 	for _, dir := range slices.Sorted(maps.Keys(inputs)) {
 		l.Infof("watching %s", dir)
 	}
 	l.Info("watching for changes... (Ctrl+C to stop)")
 
-	w.run(ctx, l, loadInputs, func(ctx context.Context) error {
-		_, err := orch.Generate(ctx, codegen.GenerateOpts{})
+	// Only the event loop changes these bindings, and only between runs.
+	reload := func(ctx context.Context) error {
+		next, candidate, err := w.reload(ctx, l, configPath)
+		if err != nil {
+			return fmt.Errorf("%s: %w", configPath, err)
+		}
+		cfg, orch = next, candidate
+		return nil
+	}
+	loadInputs := func() (watchInputs, error) {
+		next, err := resolveInputs(configPath, cfg.Schemas)
+		if err != nil {
+			return w.inputs.withConfig(configPath)
+		}
+		return next, nil
+	}
+	w.run(ctx, l, loadInputs, reload, func(ctx context.Context) error {
+		results, err := orch.Generate(ctx, codegen.GenerateOpts{})
+		if err == nil {
+			w.written = writtenSQL(results)
+		}
 		return err
 	})
 	l.Info("watcher stopped")
@@ -109,8 +140,8 @@ func (w *registrations) waitingChange() (name string, open bool) {
 			if !ok {
 				return "", false
 			}
-			if w.inputs.relevant(event) {
-				return event.Name, true
+			if path := w.inputs.eventPath(event); path != "" {
+				return path, true
 			}
 		default:
 			return "", true
@@ -122,12 +153,13 @@ func (w *registrations) waitingChange() (name string, open bool) {
 // The event loop owns the timer and pending filename. Keep draining events
 // during a run. Start the latest pending change once the quiet period has
 // elapsed and the previous generation (including cleanup) has finished.
-func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs func() (watchInputs, error), generate func(context.Context) error) {
+func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs func() (watchInputs, error), reload, generate func(context.Context) error) {
 	ctx, cancel := context.WithCancel(ctx)
 	var timer *time.Timer
 	var debounce <-chan time.Time
 	var active <-chan struct{}
-	var pending string
+	var pending, configChange string
+	changed := make(map[string]bool)
 	defer func() {
 		cancel()
 		if timer != nil {
@@ -155,16 +187,45 @@ func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs fun
 		return done
 	}
 
+	record := func(name string) {
+		if w.inputs.isConfig(name) {
+			configChange = name
+		} else {
+			pending = name
+			changed[name] = true
+		}
+	}
 	for ctx.Err() == nil {
 		var name string
-		if pending != "" && debounce == nil && active == nil {
+		if (pending != "" || configChange != "") && debounce == nil && active == nil {
 			var open bool
 			name, open = w.waitingChange()
 			if !open {
 				return
 			}
+			// Some symlink replacements are visible only by polling.
+			// Check before starting a pending generation even when the
+			// debounce timer won the select against the poll ticker.
+			if name == "" && configChange == "" && w.links != nil {
+				name = w.inputs.changedLink()
+			}
 			if name == "" {
-				active = start(pending)
+				if configChange != "" {
+					if err := reload(ctx); err != nil {
+						// A schema change in the same burst still belongs to the active project.
+						l.Infof("reload config error: %s (keeping the previous configuration)", err)
+					} else {
+						pending = configChange
+						changed[configChange] = true
+					}
+					configChange = ""
+					// A newer save may already be waiting after validation.
+					continue
+				}
+				if !w.written.matchesAll(changed) {
+					active = start(pending)
+				}
+				clear(changed)
 				pending = ""
 				continue
 			}
@@ -182,13 +243,13 @@ func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs fun
 				if !ok {
 					return
 				}
-				if !w.inputs.relevant(event) {
+				name = w.inputs.eventPath(event)
+				if name == "" {
 					continue
 				}
-				name = event.Name
 			case <-w.checkLinks():
 				name = w.inputs.changedLink()
-				if name == "" {
+				if name == "" || configChange != "" && w.inputs.isConfig(name) {
 					continue
 				}
 			case err, ok := <-w.Errors:
@@ -199,17 +260,25 @@ func (w *registrations) run(ctx context.Context, l logger.Logger, loadInputs fun
 				continue
 			}
 		}
+		record(name)
 		if w.inputs.replaced(name) {
 			next, err := loadInputs()
 			if err == nil {
+				// Refreshing any link replaces all registrations. Preserve
+				// every change from this burst before dropping the old set.
+				for parent, dir := range w.inputs {
+					for link, target := range dir.links {
+						if next[parent] == nil || next[parent].links[link] != target {
+							record(link)
+						}
+					}
+				}
 				err = w.replace(next)
 			}
 			if err != nil {
 				l.Infof("cannot refresh schema watches: %s", err)
-				continue
 			}
 		}
-		pending = name
 		if timer == nil {
 			timer = time.NewTimer(debounceDelay)
 		} else {

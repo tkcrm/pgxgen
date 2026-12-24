@@ -102,13 +102,23 @@ verifying the project.
 | `db.go`, `*.sql.go`, optional `querier.go` | Resolved Go output directory |
 | `constants_gen.go` | Resolved Go output directory |
 
-Run `pgxgen watch` to regenerate after changes to `schema_dir`. Paths are
-relative to the configuration file. For a single file, watch reacts to edits
-and atomic replacements and ignores other files in the same directory.
-For a directory, watch tracks changes to its immediate `.sql` files,
+Run `pgxgen watch` to regenerate after changes to the configuration or a
+schema. To watch a project from another directory, run
+`pgxgen --config /path/to/project/pgxgen.yaml watch`. Relative paths in the
+YAML start at the configuration directory.
+
+Watch detects edits and atomic replacements of the selected YAML file.
+After a valid save, it adds new schema paths, drops old ones and regenerates.
+If it cannot read or validate the replacement or register the new paths,
+it reports the error and keeps watching with the last valid configuration.
+Fix the YAML and save it again to retry. A missing or inaccessible source at
+startup still stops the command.
+
+For a single `schema_dir` file, watch reacts to edits and atomic replacements
+of that file. For a directory, watch tracks its immediate `.sql` files,
 ignoring case and excluding `.down.sql`. Shared directories are watched
-once. If a source is missing or inaccessible at startup, watch reports the
-path and exits. Restart watch after changing the YAML.
+once. Migrations and handwritten queries must be regular files or symlinks
+to regular files. SQL written by the current run does not trigger another run.
 
 Watch waits for 500 ms without changes before regenerating. Only one run
 can be active. Changes during a run trigger one follow-up after both the
