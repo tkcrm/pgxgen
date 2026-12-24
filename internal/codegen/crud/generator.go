@@ -141,94 +141,67 @@ func (g *Generator) buildTemplateData(
 		data.SoftDeleteColumn = tableConfig.SoftDelete.Column
 	}
 
-	where := methodCfg.Where
-	if methodName == "get" || methodName == "update" || methodName == "delete" {
+	// Select the fragments this statement emits before assigning any numbers.
+	where, extra := methodCfg.Where, methodCfg.WhereAdditional
+	switch methodName {
+	case "create", "batch_create":
+		where, extra = nil, nil
+	case "get", "update", "delete":
 		where = withPrimaryColumn(where, tableConfig.PrimaryColumn)
 	}
-	nextPlaceholder, err := g.placeholders(where, methodCfg.WhereAdditional)
-	if err != nil {
-		return nil, "", err
-	}
 
-	var templateFile string
-
+	templateFile := methodName
+	var columns []string
 	switch methodName {
-	case "create":
-		templateFile = "create"
+	case "create", "update":
 		data.OperationType = "exec"
 		if methodCfg.Returning != "" && g.eng.SupportsReturning() {
 			data.OperationType = "one"
 			data.Returning = methodCfg.Returning
 		}
-		filtered := filterColumns(allColumns, methodCfg.SkipColumns)
-		data.Columns = buildColumns(filtered, methodCfg.ColumnValues, nextPlaceholder)
-
-	case "update":
-		templateFile = "update"
-		data.OperationType = "exec"
-		if methodCfg.Returning != "" && g.eng.SupportsReturning() {
-			data.OperationType = "one"
-			data.Returning = methodCfg.Returning
-		}
-		filtered := filterColumns(allColumns, methodCfg.SkipColumns)
-		data.Columns = buildColumns(filtered, methodCfg.ColumnValues, nextPlaceholder)
-		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
+		columns = filterColumns(allColumns, methodCfg.SkipColumns)
 
 	case "delete":
 		if tableConfig.SoftDelete != nil {
 			templateFile = "soft_delete"
-		} else {
-			templateFile = "delete"
-		}
-		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
-
-	case "get":
-		templateFile = "get"
-		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
-		if tableConfig.SoftDelete != nil {
-			data.SoftDeleteWhere = true
 		}
 
-	case "find":
-		templateFile = "find"
-		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
-		if tableConfig.SoftDelete != nil {
-			data.SoftDeleteWhere = true
-		}
-		if methodCfg.Order != nil {
+	case "get", "find", "total", "exists":
+		data.SoftDeleteWhere = tableConfig.SoftDelete != nil
+		if methodName == "find" && methodCfg.Order != nil {
 			data.OrderClause = fmt.Sprintf("ORDER BY %s %s", methodCfg.Order.By, methodCfg.Order.GetDirection())
-		}
-		if methodCfg.Limit {
-			data.LimitClause = fmt.Sprintf("LIMIT %s OFFSET %s", nextPlaceholder(), nextPlaceholder())
-		}
-
-	case "total":
-		templateFile = "total"
-		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
-		if tableConfig.SoftDelete != nil {
-			data.SoftDeleteWhere = true
-		}
-
-	case "exists":
-		templateFile = "exists"
-		data.WhereClause = buildWhereClause(where, methodCfg.WhereAdditional, nextPlaceholder)
-		if tableConfig.SoftDelete != nil {
-			data.SoftDeleteWhere = true
 		}
 
 	case "batch_create":
 		if g.eng.Name() == "sqlite" {
 			return nil, "", errors.New("batch_create is not supported for SQLite (sqlc :copyfrom requires pgx or go-sql-driver/mysql)")
 		}
-		templateFile = "batch_create"
-		filtered := filterColumns(allColumns, methodCfg.SkipColumns)
-		// For copyfrom, columns with column_values (SQL expressions) cannot be used
-		// since CopyFrom doesn't execute SQL. Exclude them — DB defaults will apply.
-		filtered = filterColumns(filtered, slices.Collect(maps.Keys(methodCfg.ColumnValues)))
-		data.Columns = buildColumns(filtered, nil, nextPlaceholder)
+		columns = filterColumns(allColumns, methodCfg.SkipColumns)
+		// CopyFrom cannot execute expressions. Leave these columns to database defaults.
+		columns = filterColumns(columns, slices.Collect(maps.Keys(methodCfg.ColumnValues)))
 
 	default:
 		return nil, "", fmt.Errorf("unknown method: %s", methodName)
+	}
+
+	params, err := g.placeholders(columns, methodCfg.ColumnValues, where, extra, data)
+	if err != nil {
+		return nil, "", err
+	}
+	if columns != nil {
+		data.Columns = buildColumns(columns, methodCfg.ColumnValues, params.next)
+	}
+	data.WhereClause = buildWhereClause(where, extra, params.next)
+	if methodName == "find" && methodCfg.Limit {
+		data.LimitClause = fmt.Sprintf("LIMIT %s OFFSET %s", params.next(), params.next())
+	}
+
+	// Any explicit number beyond the next free slot leaves a gap for sqlc.
+	missing := params.nextFree()
+	for n := range params.reserved {
+		if n > missing {
+			return nil, "", fmt.Errorf("missing parameter $%d: PostgreSQL parameters must be consecutive starting at $1", missing)
+		}
 	}
 
 	return data, templateFile, nil
@@ -270,44 +243,87 @@ func (g *Generator) defaultMethodName(method, tableName string, defaultCrud *con
 	return verb + g.renames.Resolve(tableName)
 }
 
+type statementParams struct {
+	eng      engine.Engine
+	reserved map[int]bool
+	index    int
+}
+
+func (p *statementParams) nextFree() int {
+	n := p.index + 1
+	for p.reserved[n] {
+		n++
+	}
+	return n
+}
+
+func (p *statementParams) next() string {
+	p.index = p.nextFree()
+	return p.eng.ParamPlaceholder(p.index)
+}
+
 // PostgreSQL can mix explicit parameters in SQL fragments with automatically
 // numbered ones. Use its scanner to ignore quoted strings and comments.
-func (g *Generator) placeholders(where map[string]config.WhereParamConfig, extra []string) (func() string, error) {
+func (g *Generator) placeholders(
+	columns []string, values map[string]string,
+	where map[string]config.WhereParamConfig, extra []string,
+	data *TemplateData,
+) (*statementParams, error) {
 	reserved := make(map[int]bool)
 	if g.eng.Name() == "postgresql" {
-		fragments := slices.Clone(extra)
-		for _, cond := range where {
-			if cond.Value != "" {
-				fragments = append(fragments, cond.Value)
+		for _, col := range columns {
+			if err := reserveParameters(reserved, values[col]); err != nil {
+				return nil, fmt.Errorf("scan column_values.%s: %w", col, err)
 			}
 		}
-		for _, fragment := range fragments {
-			if !strings.Contains(fragment, "$") {
-				continue
+		for _, col := range slices.Sorted(maps.Keys(where)) {
+			if err := reserveParameters(reserved, col); err != nil {
+				return nil, fmt.Errorf("scan where key %q: %w", col, err)
 			}
-			scan, err := pg.Scan(fragment)
-			if err != nil {
-				return nil, fmt.Errorf("scan WHERE expression: %w", err)
+			if err := reserveParameters(reserved, where[col].Operator); err != nil {
+				return nil, fmt.Errorf("scan where.%s.operator: %w", col, err)
 			}
-			for _, tok := range scan.Tokens {
-				if tok.Token == pg.Token_PARAM {
-					n, err := strconv.Atoi(fragment[tok.Start+1 : tok.End])
-					if err != nil {
-						return nil, fmt.Errorf("read parameter number: %w", err)
-					}
-					reserved[n] = true
-				}
+			if err := reserveParameters(reserved, where[col].Value); err != nil {
+				return nil, fmt.Errorf("scan where.%s.value: %w", col, err)
 			}
+		}
+		for i, condition := range extra {
+			if err := reserveParameters(reserved, condition); err != nil {
+				return nil, fmt.Errorf("scan where_additional[%d]: %w", i, err)
+			}
+		}
+		if err := reserveParameters(reserved, data.Returning); err != nil {
+			return nil, fmt.Errorf("scan returning: %w", err)
+		}
+		if err := reserveParameters(reserved, data.OrderClause); err != nil {
+			return nil, fmt.Errorf("scan order: %w", err)
 		}
 	}
-	index := 0
-	return func() string {
-		index++
-		for reserved[index] {
-			index++
+	return &statementParams{eng: g.eng, reserved: reserved}, nil
+}
+
+func reserveParameters(reserved map[int]bool, fragment string) error {
+	if !strings.Contains(fragment, "$") {
+		return nil
+	}
+	scan, err := pg.Scan(fragment)
+	if err != nil {
+		return err
+	}
+	for _, tok := range scan.Tokens {
+		if tok.Token != pg.Token_PARAM {
+			continue
 		}
-		return g.eng.ParamPlaceholder(index)
-	}, nil
+		n, err := strconv.Atoi(fragment[tok.Start+1 : tok.End])
+		if err != nil {
+			return fmt.Errorf("read parameter number: %w", err)
+		}
+		if n == 0 {
+			return errors.New("invalid parameter $0: PostgreSQL parameters start at $1")
+		}
+		reserved[n] = true
+	}
+	return nil
 }
 
 func buildColumns(columns []string, columnValues map[string]string, nextPlaceholder func() string) []ColumnData {

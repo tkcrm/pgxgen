@@ -64,6 +64,30 @@ automatically exclude that column from the update list.
   embedded sqlc needs a MySQL driver setting that pgxgen does not expose
   for `:copyfrom`. SQLite rejects this method.
 
+### PostgreSQL parameters
+
+For each statement pgxgen reserves explicit parameters such as `$1` from the
+expressions it uses in `column_values`, `where`, `where_additional`, `returning`
+and `order`. Repeating a number shares that argument. Skipped columns, unused
+filters, comments and quoted text do not reserve numbers. Generated parameters
+take the lowest available numbers, starting at `$1`. pgxgen rejects `$0` and
+gaps left after numbering. For instance, one generated parameter can fill
+`$1` alongside an explicit `$2`, but using `$3` instead would leave `$2` missing.
+
+For a `users(id, balance)` table with `primary_column: id`, configure the
+update as follows.
+
+```yaml
+update:
+  skip_columns: [id]
+  column_values: { balance: "balance + $1" }
+```
+
+This generates `UPDATE users SET balance=balance + $1 WHERE id=$2`. If earlier
+generated code used a single argument for both values, regenerate and pass
+the amount and user ID separately, for example
+`UpdateUserParams{Balance: 7, ID: 42}`.
+
 ## Filters and pagination
 
 Use `where` to describe comparisons. Empty options give an equality parameter.
@@ -92,8 +116,7 @@ ORDER BY created_at DESC LIMIT $2 OFFSET $3;
 ```
 
 pgxgen sorts `where` keys, then appends each `where_additional` expression
-in parentheses. PostgreSQL reserves explicit parameter numbers found in
-these filters. MySQL and SQLite use `?`. For `find`, `order.direction`
+in parentheses. MySQL and SQLite use `?`. For `find`, `order.direction`
 defaults to `DESC` and `limit: true` adds both limit and offset parameters.
 
 ## Soft delete
