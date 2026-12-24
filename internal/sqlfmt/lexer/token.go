@@ -22,6 +22,7 @@ const (
 	NEWLINE
 	TAB
 	COMMA
+	SEMICOLON
 	COLON
 	DOUBLECOLON
 	COMMENT
@@ -984,5 +985,6 @@ var punctuationMap = map[string]TokenType{
 	"{": STARTBRACE,
 	"}": ENDBRACKET,
 	",": COMMA,
+	";": SEMICOLON,
 	":": COLON,
 }

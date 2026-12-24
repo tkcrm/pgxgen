@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"unicode/utf8"
 )
 
 // Dialect represents the SQL dialect for tokenization.
@@ -17,47 +19,44 @@ const (
 	DialectSQLite     Dialect = "sqlite"
 )
 
-// Tokenize sql string and returns slice of Token. Ignores Token of white-space, new-line and tab, as
-// they have no semantic meaning.
+// Tokenize ignores whitespace outside literals, quoted identifiers and comments.
 func Tokenize(sql string, dialect Dialect) ([]Token, error) {
-	// Prepare tokenizer
-	t := &tokenizer{
-		r:       bufio.NewReader(strings.NewReader(sql)),
-		dialect: dialect,
+	tokens, _, err := TokenizeFile(sql, dialect)
+	return tokens, err
+}
+
+// TokenizeFile also returns the byte offsets of statement separators. Use the
+// reader position, since tokens can contain normalized keywords and operators.
+func TokenizeFile(sql string, dialect Dialect) ([]Token, []int, error) {
+	if !utf8.ValidString(sql) {
+		return nil, nil, errors.New("invalid UTF-8 in SQL")
 	}
-
-	// Execute tokenizer
+	src := strings.NewReader(sql)
+	t := tokenizer{r: bufio.NewReader(src), dialect: dialect}
 	var tokens []Token
+	var separators []int
+	var previous TokenType
 	for {
-
-		// Get next token
 		token, err := t.scan()
 		if err != nil {
-			return nil, fmt.Errorf("tokenizer error: %w", err)
+			return nil, nil, fmt.Errorf("tokenizer error: %w", err)
 		}
-
-		// Abort loop at the end
-		if token.Type == EOF {
-
-			// Append EOF token to tokens, because parser will also run until EOF token
-			tokens = append(tokens, token)
-
-			// Return generated sequence of tokens
-			return tokens, nil
-		}
-
-		// Skip empty formatting token
-		if token.Type == WHITESPACE {
+		switch token.Type {
+		case WHITESPACE, NEWLINE, TAB:
 			continue
+		case SEMICOLON:
+			separators = append(separators, len(sql)-src.Len()-t.r.Buffered()-1)
+		case EOF:
+			return append(tokens, token), separators, nil
 		}
-		if token.Type == NEWLINE {
-			continue
+		// PostgreSQL concatenates adjacent quoted strings only when separated
+		// by a newline. The formatter cannot safely normalize that whitespace.
+		if dialect == DialectPostgreSQL && previous == STRING && token.Type == STRING && strings.HasPrefix(token.Value, "'") {
+			return nil, nil, errors.New("cannot reflow adjacent PostgreSQL literals")
 		}
-		if token.Type == TAB {
-			continue
+		if token.Type != COMMENT {
+			previous = token.Type
 		}
-
-		// Append token to token slice
 		tokens = append(tokens, token)
 	}
 }
@@ -83,7 +82,7 @@ func (t *tokenizer) scan() (Token, error) {
 	// Read first character from buffer
 	ch, _, errCh := t.r.ReadRune()
 	if errCh != nil {
-		if errCh.Error() == "EOF" {
+		if errors.Is(errCh, io.EOF) {
 			return Token{Type: EOF, Value: "EOF"}, nil
 		}
 		return Token{}, errCh
@@ -104,6 +103,17 @@ func (t *tokenizer) scan() (Token, error) {
 	case isTab(ch):
 		return Token{Type: TAB, Value: buf.String()}, nil
 
+	case ch == '[' && t.dialect == DialectSQLite:
+		return t.readQuoted(&buf, ']', IDENT, false)
+	case ch == '"' && t.dialect == DialectMySQL:
+		return t.readQuoted(&buf, ch, STRING, true)
+	case ch == '"' || (isBacktick(ch) && t.dialect != DialectPostgreSQL):
+		return t.readQuoted(&buf, ch, IDENT, false)
+	case isSingleQuote(ch):
+		return t.readQuoted(&buf, ch, STRING, t.dialect == DialectMySQL)
+	case ch == '#' && t.dialect == DialectMySQL:
+		return t.readComment(&buf, true)
+
 	case isPunctuation(ch):
 
 		// Punctuation characters are only comprised out of a single character, except for DOBLECOLON tokens.
@@ -113,7 +123,7 @@ func (t *tokenizer) scan() (Token, error) {
 			// Read next character if there is one
 			nextCh, _, errNext := t.r.ReadRune()
 			if errNext != nil {
-				if errNext.Error() == "EOF" { // Single colon was at the end of the string, which is okay
+				if errors.Is(errNext, io.EOF) { // Single colon was at the end of the string, which is okay
 					return Token{Type: COLON, Value: buf.String()}, nil
 				} else {
 					return Token{}, errNext
@@ -137,98 +147,19 @@ func (t *tokenizer) scan() (Token, error) {
 		// Return with error in case of unexpected value
 		return Token{}, fmt.Errorf("invalid punctuation value: %v", buf.String())
 
-	case isSlash(ch) || isDash(ch):
-
-		// Abort wrong comment indications
-		if isSlash(ch) {
-			if !t.peekSubsequent(isSlash) && !t.peekSubsequent(isAsterisk) {
-				break
-			}
-		}
-		if isDash(ch) && !t.peekSubsequent(isDash) {
-			// Check for PostgreSQL JSON operators -> and ->>
-			// Also handles already-formatted `- >` / `- >>` with whitespace
-			if t.peekJsonArrow(&buf) {
-				return Token{Type: COMPARATOR, Value: buf.String()}, nil
-			}
-			break
-		}
-
-		// Check if next character opens comment and read it
-		comment, errComment := t.readComment(&buf, ch)
-		if errComment != nil {
-			return Token{}, errComment
-		}
-
-		// Return comment if one was read
-		if comment != "" {
-			return Token{Type: COMMENT, Value: comment}, nil
-		}
-
-	case isSingleQuote(ch):
-
-		// Read subsequent characters until closing single quote
-		for {
-			chNext, _, errNext := t.r.ReadRune()
-			if errNext != nil {
-				if errNext.Error() == "EOF" {
-					return Token{}, errors.New("unexpected EOF expected closing quote")
-				} else {
-					return Token{}, errNext
-				}
-			}
-
-			// Append character to value
-			buf.WriteRune(chNext)
-
-			// Break loop once closing quote is found
-			if isSingleQuote(chNext) {
-				break
-			}
-		}
-
-		// Return string token
-		return Token{Type: STRING, Value: buf.String()}, nil
-
-	case isBacktick(ch) && t.dialect == DialectMySQL:
-
-		// Read subsequent characters until closing backtick (MySQL quoted identifier)
-		for {
-			chNext, _, errNext := t.r.ReadRune()
-			if errNext != nil {
-				if errNext.Error() == "EOF" {
-					return Token{}, errors.New("unexpected EOF expected closing backtick")
-				} else {
-					return Token{}, errNext
-				}
-			}
-
-			buf.WriteRune(chNext)
-
-			if isBacktick(chNext) {
-				break
-			}
-		}
-
-		return Token{Type: IDENT, Value: buf.String()}, nil
+	case isSlash(ch) && t.peekSubsequent(isAsterisk):
+		return t.readComment(&buf, false)
+	case isSlash(ch) && t.peekSubsequent(isSlash), isDash(ch) && t.peekSubsequent(isDash):
+		return t.readComment(&buf, true)
+	case isDash(ch) && t.peekJsonArrow(&buf):
+		return Token{Type: COMPARATOR, Value: buf.String()}, nil
 
 	case isDollarSign(ch) && t.dialect == DialectPostgreSQL:
-
-		// Check for dollar-quoted string: $tag$...$tag$ or $$...$$
-		tag, err := t.readDollarTag(&buf)
-		if err != nil {
-			break // Not a dollar-quoted string, treat as regular token
-		}
-		if tag != "" {
-			// Read until closing dollar tag
-			body, errBody := t.readDollarBody(&buf, tag)
-			if errBody != nil {
-				return Token{}, errBody
-			}
-			_ = body
+		if quoted, err := t.readDollarQuote(&buf); err != nil {
+			return Token{}, err
+		} else if quoted {
 			return Token{Type: STRING, Value: buf.String()}, nil
 		}
-		// Single $ sign, fall through to regular token reading
 	}
 
 	// Read subsequent characters until value is complete
@@ -250,27 +181,36 @@ func (t *tokenizer) scan() (Token, error) {
 		// Read next character
 		chNext, _, errNext := t.r.ReadRune()
 		if errNext != nil {
-			if errNext.Error() == "EOF" {
+			if errors.Is(errNext, io.EOF) {
 				break
 			} else {
 				return Token{}, errNext
 			}
 		}
 
-		// Stop if next character doesn't belong to the value anymore. Unread last unnecessary character.
-		if isPunctuation(chNext) || isSingleQuote(chNext) || isWhitespace(chNext) || isNewline(chNext) || isTab(chNext) {
+		// Keep prefixes attached to the quote. An operator may precede a
+		// literal with no whitespace, e.g. 'x'||E'it\'s'.
+		if isSingleQuote(chNext) || chNext == '"' {
+			if ok, escape := t.literalPrefix(buf.String(), chNext); ok {
+				buf.WriteRune(chNext)
+				return t.readQuoted(&buf, chNext, STRING, escape)
+			}
+		}
+
+		// Look for the next token even without intervening whitespace.
+		if (chNext == '$' && t.dialect == DialectPostgreSQL && !isTagChar(buf.Bytes()[buf.Len()-1])) ||
+			isPunctuation(chNext) || isSingleQuote(chNext) || chNext == '"' || isBacktick(chNext) ||
+			isWhitespace(chNext) || isNewline(chNext) || isTab(chNext) || isDash(chNext) ||
+			(chNext == '#' && t.dialect == DialectMySQL) || isSlash(chNext) {
 			_ = t.r.UnreadRune()
 			break
 		}
 
-		// Stop before dash that starts a JSON operator (-> or ->>) or comment (--)
-		if isDash(chNext) {
-			_ = t.r.UnreadRune()
-			break
-		}
-
-		// Append character to value
+		// Consume the sign of an exponent before '-' can start a new token.
 		buf.WriteRune(chNext)
+		if chNext == 'e' || chNext == 'E' {
+			t.readExponentSign(&buf)
+		}
 	}
 
 	// Prepare default lookup key and token value
@@ -335,47 +275,99 @@ func (t *tokenizer) peekSubsequent(isCharacter func(ch rune) bool) bool {
 	}
 }
 
-// readComment looks into the subsequent characters to identify a comment start sequence and reads until its end
-func (t *tokenizer) readComment(buf *bytes.Buffer, chPrev rune) (string, error) {
-	// Check kind of comment
-	singleLine := false
-	if isSlash(chPrev) && t.peekSubsequent(isSlash) {
-		singleLine = true // one-line comment //
-	} else if isDash(chPrev) && t.peekSubsequent(isDash) {
-		singleLine = true // one-line comment --
-	} else if t.peekSubsequent(isAsterisk) {
-		singleLine = false // multi-line comment /* ... */
-	} else {
-		return "", nil
+func (t *tokenizer) readExponentSign(buf *bytes.Buffer) {
+	// The mantissa can end in a decimal point, e.g. 1.e-2.
+	last := buf.Bytes()[buf.Len()-2]
+	if last != '.' && (last < '0' || last > '9') {
+		return
 	}
+	next, _ := t.r.Peek(2)
+	if len(next) == 2 && (next[0] == '-' || next[0] == '+') && next[1] >= '0' && next[1] <= '9' {
+		buf.WriteByte(next[0])
+		_, _ = t.r.Discard(1)
+	}
+}
 
-	// Read subsequent characters until closing single quote
+func (t *tokenizer) literalPrefix(word string, quote rune) (ok, escape bool) {
+	prefix := strings.ToUpper(word)
+	// PostgreSQL's U& ends with an operator character itself.
+	if before, ok := strings.CutSuffix(prefix, "U&"); ok && t.dialect == DialectPostgreSQL &&
+		(before == "" || !isTagChar(before[len(before)-1]) && before[len(before)-1] != '$') {
+		return true, false
+	}
+	if i := strings.LastIndexAny(prefix, "+-*/<>=~!@#%^&|?"); i >= 0 {
+		prefix = prefix[i+1:]
+	}
+	if t.dialect == DialectMySQL && strings.HasPrefix(prefix, "_") {
+		return true, true
+	}
+	if !isSingleQuote(quote) {
+		return false, false
+	}
+	if t.dialect == DialectPostgreSQL && prefix == "E" {
+		return true, true
+	}
+	return prefix == "B" || prefix == "X" || prefix == "N", t.dialect == DialectMySQL
+}
+
+// A doubled delimiter escapes itself, except in SQLite bracket identifiers.
+func (t *tokenizer) readQuoted(buf *bytes.Buffer, end rune, kind TokenType, backslash bool) (Token, error) {
 	for {
-		chNext, _, errNext := t.r.ReadRune()
-		if errNext != nil {
-			if singleLine && errNext.Error() == "EOF" {
-				return buf.String(), nil
-			} else {
-				return buf.String(), errNext
+		ch, _, err := t.r.ReadRune()
+		if err != nil {
+			return Token{}, errors.New("unterminated quoted token")
+		}
+		buf.WriteRune(ch)
+		if backslash && ch == '\\' {
+			escaped, _, err := t.r.ReadRune()
+			if err != nil {
+				return Token{}, errors.New("unterminated escape sequence")
 			}
+			buf.WriteRune(escaped)
+		} else if ch == end {
+			if next, _ := t.r.Peek(1); end == ']' || len(next) == 0 || rune(next[0]) != end {
+				return Token{Type: kind, Value: buf.String()}, nil
+			}
+			_, _ = t.r.Discard(1)
+			buf.WriteRune(end)
 		}
-
-		// Stop reading single-line comment at new line
-		if singleLine && isNewline(chNext) {
-			return buf.String(), nil
-		}
-
-		// Append character to value
-		buf.WriteRune(chNext)
-
-		// Stop reading multi-line comment at termination sequence
-		if !singleLine && isAsterisk(chPrev) && isSlash(chNext) {
-			return buf.String(), nil
-		}
-
-		// Remember last ch
-		chPrev = chNext
 	}
+}
+
+func (t *tokenizer) readComment(buf *bytes.Buffer, line bool) (Token, error) {
+	if line {
+		for {
+			ch, _, err := t.r.ReadRune()
+			// SQLite and MySQL keep a bare carriage return inside the comment.
+			if errors.Is(err, io.EOF) || ch == '\n' || (ch == '\r' && t.dialect == DialectPostgreSQL) {
+				break
+			}
+			if err != nil {
+				return Token{}, err
+			}
+			buf.WriteRune(ch)
+		}
+		return Token{Type: COMMENT, Value: buf.String()}, nil
+	}
+	_, _ = t.r.Discard(1) // consume the opening '*'
+	buf.WriteByte('*')
+	for depth := 1; depth > 0; {
+		ch, err := t.r.ReadByte()
+		if err != nil {
+			return Token{}, errors.New("unterminated block comment")
+		}
+		buf.WriteByte(ch)
+		if ch == '*' && t.peekSubsequent(isSlash) {
+			_, _ = t.r.Discard(1)
+			buf.WriteByte('/')
+			depth--
+		} else if ch == '/' && t.dialect == DialectPostgreSQL && t.peekSubsequent(isAsterisk) {
+			_, _ = t.r.Discard(1)
+			buf.WriteByte('*')
+			depth++
+		}
+	}
+	return Token{Type: COMMENT, Value: buf.String()}, nil
 }
 
 func isPunctuation(ch rune) bool {
@@ -466,63 +458,40 @@ func isDollarSign(ch rune) bool {
 	return ch == '$'
 }
 
-// readDollarTag reads a dollar-quote tag after the initial '$'. Returns the full tag (e.g. "$$" or "$tag$").
-// If the sequence is not a valid dollar-quote opening, unreads consumed characters and returns an error.
-func (t *tokenizer) readDollarTag(buf *bytes.Buffer) (string, error) {
-	var tag strings.Builder
-	tag.WriteString("$")
-	var consumed []rune
+// A leading $ can also be a parameter such as $1. Keep any consumed
+// identifier bytes in buf when the spelling isn't a dollar quote.
+func (t *tokenizer) readDollarQuote(buf *bytes.Buffer) (bool, error) {
 	for {
-		ch, _, err := t.r.ReadRune()
-		if err != nil {
-			// EOF after $: write any consumed tag chars to buf so they aren't lost
-			for _, r := range consumed {
-				buf.WriteRune(r)
-			}
-			return "", errors.New("unexpected EOF in dollar tag")
+		ch, err := t.r.ReadByte()
+		if errors.Is(err, io.EOF) {
+			return false, nil
 		}
-		consumed = append(consumed, ch)
-		tag.WriteString(string(ch))
+		if err != nil {
+			return false, err
+		}
 		if ch == '$' {
-			// Valid dollar-quote tag found, write consumed chars to buf
-			for _, r := range consumed {
-				buf.WriteRune(r)
-			}
-			return tag.String(), nil
+			buf.WriteByte(ch)
+			break
 		}
-		// Tag chars must be identifier-safe (letter, digit, underscore)
-		if !isTagChar(ch) {
-			// Not a valid tag — unread all consumed characters
-			// We can only unread the last one via UnreadRune, so unread just the invalid char
-			// and write the valid tag chars (if any) to buf
-			_ = t.r.UnreadRune()
-			// Write any valid tag chars that were consumed (between $ and the invalid char)
-			for _, r := range consumed[:len(consumed)-1] {
-				buf.WriteRune(r)
-			}
-			return "", errors.New("invalid dollar tag character")
+		if !isTagChar(ch) || (buf.Len() == 1 && ch >= '0' && ch <= '9') {
+			_ = t.r.UnreadByte()
+			return false, nil
 		}
+		buf.WriteByte(ch)
 	}
-}
-
-// readDollarBody reads the body of a dollar-quoted string until the closing tag is found.
-func (t *tokenizer) readDollarBody(buf *bytes.Buffer, tag string) (string, error) {
-	var body bytes.Buffer
+	tag := buf.Bytes()
 	for {
-		ch, _, err := t.r.ReadRune()
+		ch, err := t.r.ReadByte()
 		if err != nil {
-			return "", errors.New("unexpected EOF in dollar-quoted string")
+			return false, errors.New("unterminated dollar-quoted string")
 		}
-		buf.WriteRune(ch)
-		body.WriteRune(ch)
-
-		// Check if body ends with the closing tag
-		if ch == '$' && strings.HasSuffix(body.String(), tag) {
-			return body.String(), nil
+		buf.WriteByte(ch)
+		if ch == '$' && bytes.HasSuffix(buf.Bytes()[len(tag):], tag) {
+			return true, nil
 		}
 	}
 }
 
-func isTagChar(ch rune) bool {
-	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+func isTagChar(ch byte) bool {
+	return ch >= utf8.RuneSelf || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_'
 }

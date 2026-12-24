@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/formatters"
@@ -24,8 +25,15 @@ func Format(sql string, options *formatters.Options) (string, error) {
 		return "", fmt.Errorf("tokenization error: %w", errTokenize)
 	}
 
+	// Format the delimiter separately to keep it attached to the last clause.
+	parseTokens := tokens
+	terminated := len(tokens) > 1 && tokens[len(tokens)-2].Type == lexer.SEMICOLON
+	if terminated {
+		parseTokens = slices.Delete(slices.Clone(tokens), len(tokens)-2, len(tokens)-1)
+	}
+
 	// Parse tokens and group them into a sequence of query segments
-	tokensParsed, errParse := parser.Parse(tokens, options)
+	tokensParsed, errParse := parser.Parse(parseTokens, options)
 	if errParse != nil {
 		return "", fmt.Errorf("parse error: %w", errParse)
 	}
@@ -46,8 +54,10 @@ func Format(sql string, options *formatters.Options) (string, error) {
 		sqlFormatted = addPadding(sqlFormatted, options.Padding)
 	}
 
-	// Safety check, compare if formatted query still has the same logic as input
-	if !CompareSemantic(sql, sqlFormatted) {
+	if terminated {
+		sqlFormatted += ";"
+	}
+	if !sameTokens(tokens, sqlFormatted, options.Dialect) {
 		return "", errors.New("formatted result does not match input semantically")
 	}
 
@@ -62,178 +72,44 @@ func FormatFile(src []byte, options *formatters.Options) ([]byte, error) {
 	}
 
 	content := string(src)
-	if strings.TrimSpace(content) == "" {
-		return src, nil
+	tokens, separators, err := lexer.TokenizeFile(content, options.Dialect)
+	if err != nil || len(tokens) == 1 {
+		return src, nil //nolint:nilerr // Preserve the original bytes when statement boundaries are ambiguous.
 	}
 
-	// Split file into statements by semicolons, preserving comments
-	statements := splitStatements(content)
-
-	var results []string
-	for _, stmt := range statements {
-		trimmed := strings.TrimSpace(stmt)
-		if trimmed == "" {
-			continue
-		}
-
-		// Check if this is a comment-only block
-		if isCommentOnly(trimmed) {
-			results = append(results, trimmed)
-			continue
-		}
-
-		formatted, err := Format(trimmed, options)
-		if err != nil {
-			// Statement can't be formatted (e.g. PL/pgSQL DO blocks, unsupported syntax).
-			// Keep original unchanged.
-			results = append(results, trimmed)
-			continue
-		}
-		results = append(results, formatted)
-	}
-
-	if len(results) == 0 {
-		return src, nil
-	}
-
-	// Join statements with semicolons and double newlines.
-	// Comments are followed by a single newline (they attach to the next statement).
 	var buf bytes.Buffer
-	for i, r := range results {
-		buf.WriteString(r)
-		if !isCommentOnly(strings.TrimSpace(r)) {
-			buf.WriteString(";")
+	start := 0
+	for _, end := range append(separators, len(content)) {
+		stmt := strings.TrimSpace(content[start:end])
+		start = end + 1
+		if stmt == "" {
+			continue
 		}
-		if i < len(results)-1 {
-			if isCommentOnly(strings.TrimSpace(r)) {
-				buf.WriteString("\n")
-			} else {
-				buf.WriteString("\n\n")
-			}
+		if buf.Len() != 0 {
+			buf.WriteString("\n\n")
+		}
+		if isCommentOnly(stmt) {
+			buf.WriteString(stmt)
+			continue
+		}
+		formatted, err := Format(stmt, options)
+		if err != nil {
+			// Unsupported syntax such as a PL/pgSQL block.
+			formatted = stmt
+		}
+		buf.WriteString(formatted)
+		if end < len(content) {
+			buf.WriteByte(';')
 		}
 	}
-	buf.WriteString("\n")
+	buf.WriteByte('\n')
 
+	// Recheck the assembled file: a semicolon can disappear into a line
+	// comment even when the individual statements formatted successfully.
+	if !sameTokens(tokens, buf.String(), options.Dialect) {
+		return src, nil
+	}
 	return buf.Bytes(), nil
-}
-
-// splitStatements splits SQL content by semicolons while respecting strings, comments,
-// and dollar-quoted strings.
-func splitStatements(content string) []string {
-	var statements []string
-	var current bytes.Buffer
-	runes := []rune(content)
-	i := 0
-
-	for i < len(runes) {
-		ch := runes[i]
-
-		switch {
-		// Single-quoted string
-		case ch == '\'':
-			current.WriteRune(ch)
-			i++
-			for i < len(runes) {
-				current.WriteRune(runes[i])
-				if runes[i] == '\'' {
-					i++
-					// Handle escaped quotes ''
-					if i < len(runes) && runes[i] == '\'' {
-						current.WriteRune(runes[i])
-						i++
-						continue
-					}
-					break
-				}
-				i++
-			}
-
-		// Dollar-quoted string (PostgreSQL)
-		case ch == '$' && i+1 < len(runes):
-			tag := readDollarTagFromRunes(runes, i)
-			if tag != "" {
-				current.WriteString(tag)
-				i += len([]rune(tag))
-				// Read until closing tag
-				for i < len(runes) {
-					current.WriteRune(runes[i])
-					if runes[i] == '$' && strings.HasSuffix(current.String(), tag) {
-						i++
-						break
-					}
-					i++
-				}
-			} else {
-				current.WriteRune(ch)
-				i++
-			}
-
-		// Single-line comment
-		case ch == '-' && i+1 < len(runes) && runes[i+1] == '-':
-			for i < len(runes) && runes[i] != '\n' {
-				current.WriteRune(runes[i])
-				i++
-			}
-
-		// Multi-line comment
-		case ch == '/' && i+1 < len(runes) && runes[i+1] == '*':
-			current.WriteRune(ch)
-			i++
-			for i < len(runes) {
-				current.WriteRune(runes[i])
-				if runes[i] == '/' && i > 0 && runes[i-1] == '*' {
-					i++
-					break
-				}
-				i++
-			}
-
-		// Statement separator
-		case ch == ';':
-			stmt := current.String()
-			if strings.TrimSpace(stmt) != "" {
-				statements = append(statements, stmt)
-			}
-			current.Reset()
-			i++
-
-		default:
-			current.WriteRune(ch)
-			i++
-		}
-	}
-
-	// Add remaining content
-	if strings.TrimSpace(current.String()) != "" {
-		statements = append(statements, current.String())
-	}
-
-	return statements
-}
-
-// readDollarTagFromRunes reads a dollar-quote tag starting at position i.
-// Returns the full tag (e.g. "$$" or "$tag$") or empty string if not a valid tag.
-func readDollarTagFromRunes(runes []rune, i int) string {
-	if runes[i] != '$' {
-		return ""
-	}
-	j := i + 1
-	// Check for $$ (empty tag)
-	if j < len(runes) && runes[j] == '$' {
-		return "$$"
-	}
-	// Read tag name
-	for j < len(runes) {
-		ch := runes[j]
-		if ch == '$' {
-			return string(runes[i : j+1])
-		}
-		if (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') && ch != '_' {
-			return ""
-		}
-		j++
-	}
-	return ""
 }
 
 // isCommentOnly checks if the string contains only comments (no SQL statements).
@@ -278,12 +154,15 @@ func isCommentOnly(s string) bool {
 	return true
 }
 
-// CompareSemantic compares a formatted SQL string with the original input and checks whether they are
-// logically still the same.
-func CompareSemantic(sql string, formattedSql string) bool {
-	before := removeSymbols(removeComments(sql))
-	after := removeSymbols(removeComments(formattedSql))
-	return strings.Compare(before, after) == 0
+// CompareSemantic compares significant PostgreSQL tokens, including comments.
+func CompareSemantic(sql, formattedSQL string) bool {
+	tokens, err := lexer.Tokenize(sql, lexer.DialectPostgreSQL)
+	return err == nil && sameTokens(tokens, formattedSQL, lexer.DialectPostgreSQL)
+}
+
+func sameTokens(before []lexer.Token, formatted string, dialect lexer.Dialect) bool {
+	after, err := lexer.Tokenize(formatted, dialect)
+	return err == nil && slices.Equal(before, after)
 }
 
 // addPadding adds desired left-side padding to each line of the string
@@ -294,57 +173,4 @@ func addPadding(s string, leftPadding string) string {
 		result = append(result, fmt.Sprintf("%s%s", leftPadding, scanner.Text()))
 	}
 	return strings.Join(result, "\n")
-}
-
-// removeComments removes one-line comments to make sure their formatting did not manipulate semantics.
-func removeComments(str string) string {
-	var strNew strings.Builder
-	var quoted bool
-	var skip bool
-	for i, c := range str {
-		if !quoted && c == '\'' {
-			quoted = true
-			strNew.WriteString(string(c))
-			continue
-		} else if quoted && c == '\'' {
-			quoted = false
-			strNew.WriteString(string(c))
-			continue
-		} else if quoted {
-			strNew.WriteString(string(c))
-			continue
-		}
-
-		if !skip {
-			if c == '/' && len(str) > i+1 && str[i+1] == '/' {
-				skip = true
-				continue
-			}
-			if c == '-' && len(str) > i+1 && str[i+1] == '-' {
-				skip = true
-				continue
-			}
-		}
-
-		if skip && c == '\n' {
-			skip = false
-		}
-
-		if !skip {
-			strNew.WriteString(string(c))
-		}
-	}
-	return strNew.String()
-}
-
-// removeSymbols removes semantically unnecessary characters for comparison.
-func removeSymbols(s string) string {
-	var result []rune
-	for _, r := range s {
-		if r == '\n' || r == '\r' || r == '\f' || r == '\t' || r == ' ' || r == '　' {
-			continue
-		}
-		result = append(result, r)
-	}
-	return strings.ToLower(string(result))
 }

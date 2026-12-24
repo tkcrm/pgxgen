@@ -190,8 +190,7 @@ FROM cte_quantity;`,
 		{
 			name: "Fragment FROM",
 			sql:  `from "table where a=1"`,
-			want: `FROM "table
-WHERE a = 1"`,
+			want: `FROM "table where a=1"`,
 		},
 		{
 			name: "Fragment WHERE",
@@ -1244,86 +1243,27 @@ WHERE
 }
 
 func TestCompareSemantic(t *testing.T) {
-	tests := []struct {
-		name   string
-		before string
-		after  string
-		want   bool
+	for _, tt := range []struct {
+		name, before, after string
+		want                bool
 	}{
-		{
-			name:   "simple",
-			before: "select * from xxx",
-			after:  "select\n  *\nFROM xxx",
-			want:   true,
-		},
-	}
-	for _, tt := range tests {
+		{"layout", "select * from xxx", "SELECT\n  *\nFROM xxx", true},
+		{"comment markers in literals", "select concat('http://', '--')", "SELECT concat('http://', '--')", true},
+		{"dash comment", "select 1 -- keep", "SELECT 1", false},
+		{"slash comment", "select 1 // keep", "SELECT 1 // change", false},
+		{"block comment", "select /* keep */ 1", "SELECT /*  keep */ 1", false},
+		{"word boundary", "select a b", "select ab", false},
+		{"quoted case", `select "a"`, `select "A"`, false},
+		{"string spacing", "select 'a  b'", "SELECT 'a b'", false},
+		{"dollar quote", "select $$a; b$$", "SELECT $$a;  b$$", false},
+		{"separator", "select 1;select 2", "SELECT 1 SELECT 2", false},
+		{"malformed input", "select '", "select '", false},
+		{"malformed output", "select 'a'", "select 'a", false},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			if got := CompareSemantic(tt.before, tt.after); got != tt.want {
-				t.Errorf("want %v#v got %#v", tt.want, got)
-			}
-		})
-	}
-}
-
-func TestRemove(t *testing.T) {
-	got := removeSymbols("select xxx from xxx")
-	want := "selectxxxfromxxx"
-	if got != want {
-		t.Errorf("want %#v, got %#v", want, got)
-	}
-}
-
-func Test_removeComments(t *testing.T) {
-	tests := []struct {
-		name string
-		str  string
-		want string
-	}{
-		{
-			name: "Dash comment",
-			str: `SELECT DISTINCT concat('http://',ip,':',port,'/') -- create string
-FROM public.all_services`,
-			want: `SELECT DISTINCT concat('http://',ip,':',port,'/') 
-FROM public.all_services`,
-		},
-		{
-			name: "Slash comment",
-			str: `SELECT DISTINCT concat('http://',ip,':',port,'/') // create string
-FROM public.all_services`,
-			want: `SELECT DISTINCT concat('http://',ip,':',port,'/') 
-FROM public.all_services`,
-		},
-		{
-			name: "Slash multiline comment (kept intact)",
-			str: `SELECT DISTINCT concat('http://',ip,':',port,'/') /*
- create string
-*/
-FROM public.all_services`,
-			want: `SELECT DISTINCT concat('http://',ip,':',port,'/') /*
- create string
-*/
-FROM public.all_services`,
-		},
-		{
-			name: "Dash comment in quotes",
-			str:  `SELECT DISTINCT concat(ip,'--',port) FROM public.all_services`,
-			want: `SELECT DISTINCT concat(ip,'--',port) FROM public.all_services`,
-		},
-		{
-			name: "Slash comment in quotes",
-			str:  `SELECT DISTINCT concat('http://',ip,':',port,'/') FROM public.all_services`,
-			want: `SELECT DISTINCT concat('http://',ip,':',port,'/') FROM public.all_services`,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := removeComments(tt.str); got != tt.want {
-				if tt.want != got {
-					t.Errorf("\n=======================\n=== GOT ==============>\n%s\n=======================\n=== WANT =============>\n%s\n=======================", got, tt.want)
-				} else {
-					fmt.Printf("%s\n%s", got, "========================================================================\n")
-				}
+				t.Errorf("CompareSemantic(%q, %q) = %t, want %t", tt.before, tt.after, got, tt.want)
 			}
 		})
 	}
