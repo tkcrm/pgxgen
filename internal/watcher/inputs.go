@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/tkcrm/pgxgen/internal/codegen/outputpath"
 	"github.com/tkcrm/pgxgen/internal/config"
 	"github.com/tkcrm/pgxgen/internal/sqlparser"
 )
@@ -15,9 +17,16 @@ import (
 // individual files specified by other schemas. Register it only once.
 type watchInputs map[string]*watchDirectory
 
+type inputKind uint8
+
+const (
+	schemaFile inputKind = iota + 1
+	configFile
+)
+
 type watchDirectory struct {
 	migrations bool
-	files      map[string]bool
+	files      map[string]inputKind
 	links      map[string]string
 }
 
@@ -31,12 +40,33 @@ func resolveInputs(configPath string, schemas []config.SchemaConfig) (watchInput
 	if len(inputs) == 0 {
 		return nil, errors.New("no schema files or directories to watch")
 	}
+	if err := inputs.addConfig(configPath); err != nil {
+		return nil, fmt.Errorf("watch config %q: %w", configPath, err)
+	}
 	return inputs, nil
+}
+
+func (inputs watchInputs) addConfig(path string) error {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	// Keep watching the configured entry even while an editor removes it.
+	resolved, err := outputpath.Resolve("", path)
+	if err != nil {
+		return err
+	}
+	return inputs.addFile(path, resolved, configFile)
+}
+
+func (inputs watchInputs) isConfig(path string) bool {
+	dir := inputs[filepath.Dir(path)]
+	return dir != nil && dir.files[filepath.Base(path)] == configFile
 }
 
 func (inputs watchInputs) directory(dir string) *watchDirectory {
 	if inputs[dir] == nil {
-		inputs[dir] = &watchDirectory{files: make(map[string]bool), links: make(map[string]string)}
+		inputs[dir] = &watchDirectory{files: make(map[string]inputKind), links: make(map[string]string)}
 	}
 	return inputs[dir]
 }
@@ -67,32 +97,88 @@ func (inputs watchInputs) add(configDir, path string) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("expected a regular file or directory")
 	}
+	return inputs.addFile(path, resolved, schemaFile)
+}
+
+func (inputs watchInputs) addFile(path, resolved string, kind inputKind) error {
 	// Watch the parent so an editor can replace the file atomically.
 	// For a symlink, watch both the target and the configured entry.
-	inputs.directory(filepath.Dir(resolved)).files[filepath.Base(resolved)] = true
+	inputs.directory(filepath.Dir(resolved)).files[filepath.Base(resolved)] = kind
 	if resolved != path {
 		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
 		if err != nil {
 			return err
 		}
 		if link := filepath.Join(dir, filepath.Base(path)); link != resolved {
-			inputs.directory(dir).files[filepath.Base(path)] = true
+			inputs.directory(dir).files[filepath.Base(path)] = kind
 			inputs.directory(dir).links[link] = resolved
 		}
 	}
 	return nil
 }
 
-func (inputs watchInputs) relevant(event fsnotify.Event) bool {
+// kqueue reports the spelling of the directory entry, which may differ
+// from the command-line path on a case-insensitive volume. A case fold
+// alone would incorrectly accept a distinct sibling on other volumes.
+func (inputs watchInputs) eventPath(event fsnotify.Event) string {
 	if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
-		return false
+		return ""
 	}
-	dir := inputs[filepath.Dir(event.Name)]
+	parent, name := filepath.Split(event.Name)
+	dir := inputs[filepath.Clean(parent)]
 	if dir == nil {
-		return false
+		return ""
 	}
-	name := filepath.Base(event.Name)
-	return dir.files[name] || dir.migrations && sqlparser.IsMigrationFile(name)
+	if dir.files[name] != 0 {
+		return event.Name
+	}
+	for entry := range dir.files {
+		if !strings.EqualFold(entry, name) {
+			continue
+		}
+		path := filepath.Join(parent, entry)
+		expected, err := os.Lstat(path)
+		if err != nil {
+			continue
+		}
+		if actual, err := os.Lstat(event.Name); err == nil && os.SameFile(expected, actual) {
+			return path
+		}
+	}
+	if dir.migrations && sqlparser.IsMigrationFile(name) {
+		return event.Name
+	}
+	return ""
+}
+
+// A temporary error in an old schema must not prevent us from following
+// the new config link, even if the next YAML itself still needs a fix.
+func (inputs watchInputs) withConfig(path string) (watchInputs, error) {
+	next := make(watchInputs)
+	for parent, dir := range inputs {
+		// A moved schema directory can no longer be registered. Keep
+		// its siblings and let the next valid config supply its new path.
+		if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+			continue
+		}
+		if dir.migrations {
+			next.directory(parent).migrations = true
+		}
+		for name, kind := range dir.files {
+			if kind != schemaFile {
+				continue
+			}
+			next.directory(parent).files[name] = schemaFile
+			link := filepath.Join(parent, name)
+			if target := dir.links[link]; target != "" {
+				if resolved, err := filepath.EvalSymlinks(link); err == nil {
+					target = resolved
+				}
+				next.directory(parent).links[link] = target
+			}
+		}
+	}
+	return next, next.addConfig(path)
 }
 
 func (inputs watchInputs) hasLinks() bool {
@@ -117,7 +203,7 @@ func (inputs watchInputs) changedLink() string {
 
 func (inputs watchInputs) replaced(path string) bool {
 	dir := inputs[filepath.Dir(path)]
-	if dir == nil || !dir.files[filepath.Base(path)] {
+	if dir == nil || dir.files[filepath.Base(path)] == 0 {
 		return false
 	}
 	target := dir.links[path]

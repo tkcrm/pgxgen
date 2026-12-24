@@ -70,7 +70,7 @@ func resolveQueries(ctx context.Context, configDir string, entries []sqlcSQLEntr
 			unique = append(unique, rel)
 			data := query.Content
 			if !generated {
-				data, err = os.ReadFile(file)
+				data, err = readQueryFile(file)
 				if err != nil {
 					return fmt.Errorf("read query file: %w", err)
 				}
@@ -101,6 +101,19 @@ func resolveQueries(ctx context.Context, configDir string, entries []sqlcSQLEntr
 	return nil
 }
 
+// A handwritten query can be replaced between selection and rendering.
+// Do not block the watcher on an input such as a named pipe.
+func readQueryFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("expected a regular query file at %q", path)
+	}
+	return os.ReadFile(path)
+}
+
 // QueryFiles applies sqlc's non-recursive discovery and case-sensitive exclusions.
 func QueryFiles(dir, source string) ([]string, error) {
 	return QueryOverlay(nil).files(dir, queryPaths{source})
@@ -111,10 +124,21 @@ type QueryOverlay map[string]File
 
 func (overlay QueryOverlay) files(dir string, paths queryPaths) ([]string, error) {
 	var files []string
-	add := func(path string) {
+	add := func(path string, mode os.FileMode) error {
 		if !strings.HasPrefix(filepath.Base(path), ".") && strings.HasSuffix(path, ".sql") && !strings.HasSuffix(path, ".down.sql") {
+			if mode&os.ModeSymlink != 0 {
+				info, err := os.Stat(path)
+				if err != nil {
+					return err
+				}
+				mode = info.Mode()
+			}
+			if !mode.IsRegular() {
+				return fmt.Errorf("expected a regular query file at %q", path)
+			}
 			files = append(files, path)
 		}
+		return nil
 	}
 	for _, source := range paths {
 		start := len(files)
@@ -140,7 +164,9 @@ func (overlay QueryOverlay) files(dir string, paths queryPaths) ([]string, error
 				return nil, err
 			}
 			if !info.IsDir() {
-				add(path)
+				if err := add(path, info.Mode()); err != nil {
+					return nil, err
+				}
 				continue
 			}
 			listing, err := os.ReadDir(path)
@@ -149,12 +175,16 @@ func (overlay QueryOverlay) files(dir string, paths queryPaths) ([]string, error
 			}
 			for _, item := range listing {
 				if !item.IsDir() {
-					add(filepath.Join(path, item.Name()))
+					if err := add(filepath.Join(path, item.Name()), item.Type()); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
 		for _, path := range planned {
-			add(path)
+			if err := add(path, 0); err != nil {
+				return nil, err
+			}
 		}
 		slices.Sort(files[start:])
 	}
@@ -351,7 +381,7 @@ func (p *PreparedConfig) PreviewOutputs(ctx context.Context, configDir string, q
 			}
 			q, ok := queries[dest]
 			if !ok {
-				q.Content, err = os.ReadFile(file)
+				q.Content, err = readQueryFile(file)
 				if err != nil {
 					return nil, err
 				}

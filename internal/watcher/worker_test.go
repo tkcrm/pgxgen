@@ -26,7 +26,7 @@ func testWorker(t *testing.T, generate func(context.Context) error) (chan fsnoti
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		w.run(ctx, log, nil, generate)
+		w.run(ctx, log, nil, nil, generate)
 	}()
 	return events, cancel, done, log
 }
@@ -193,7 +193,7 @@ func TestWorkerChangeWaitingAtCompletion(t *testing.T) {
 			log := pausedWatchLog{&watchLog{events: make(chan string, 10)}, make(chan struct{})}
 			release := make(chan struct{})
 			calls := make(chan struct{}, 3)
-			go w.run(ctx, log, nil, func(ctx context.Context) error {
+			go w.run(ctx, log, nil, nil, func(ctx context.Context) error {
 				calls <- struct{}{}
 				select {
 				case <-release:
@@ -255,4 +255,60 @@ func TestWaitingChangeBoundsIgnoredEvents(t *testing.T) {
 		_, open = w.waitingChange()
 		require.False(t, open)
 	})
+}
+
+func TestWorkerReloadDuringGeneration(t *testing.T) {
+	for _, valid := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			events := make(chan fsnotify.Event, 8)
+			w := registrations{
+				Watcher: &fsnotify.Watcher{Events: events},
+				inputs:  watchInputs{".": {migrations: true, files: map[string]inputKind{"other.yaml": configFile}}},
+			}
+			release := make(chan struct{})
+			log := &watchLog{events: make(chan string, 20)}
+			var generations []string
+			version := "active"
+			var reloads int
+			reload := func(context.Context) error {
+				reloads++
+				if !valid {
+					return errors.New("invalid YAML")
+				}
+				version = "next"
+				return nil
+			}
+			go w.run(ctx, log, nil, reload, func(ctx context.Context) error {
+				generations = append(generations, version)
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			events <- fsnotify.Event{Name: "first.sql", Op: fsnotify.Write}
+			time.Sleep(2 * debounceDelay)
+			events <- fsnotify.Event{Name: "other.yaml", Op: fsnotify.Remove}
+			events <- fsnotify.Event{Name: "other.yaml", Op: fsnotify.Create}
+			events <- fsnotify.Event{Name: "next.sql", Op: fsnotify.Write}
+			time.Sleep(2 * debounceDelay)
+			synctest.Wait()
+			require.Zero(t, reloads)
+			require.Equal(t, []string{"active"}, generations)
+			close(release)
+			synctest.Wait()
+			time.Sleep(2 * debounceDelay)
+			synctest.Wait()
+			require.Equal(t, 1, reloads)
+			if valid {
+				require.Equal(t, []string{"active", "next"}, generations)
+			} else {
+				require.Equal(t, []string{"active", "active"}, generations)
+				log.wait(t, "reload config error: invalid YAML")
+			}
+		})
+	}
 }
