@@ -494,3 +494,70 @@ func TestPackageAbsolutePaths(t *testing.T) {
 	require.Contains(t, tree["store/querier.go"], "Read(")
 	require.Contains(t, tree["store/querier.go"], "GetUser(")
 }
+
+func TestUnsafeQueryFilenames(t *testing.T) {
+	reject := func(t *testing.T, root string, o *Orchestrator, want ...string) {
+		t.Helper()
+		untouched := unchangedProject(t, root)
+		check := func(err error) {
+			t.Helper()
+			for _, fragment := range want {
+				require.ErrorContains(t, err, fragment)
+			}
+			untouched()
+		}
+		check(o.Validate())
+		for _, dry := range []bool{true, false} {
+			results, err := o.Generate(t.Context(), GenerateOpts{DryRun: dry})
+			check(err)
+			require.Empty(t, results)
+		}
+		_, err := o.Check(t.Context())
+		check(err)
+	}
+
+	t.Run("CRUD", func(t *testing.T) {
+		root, _, o := queryProject(t, `    sqlc: {defaults: {emit_interface: true}, keep_generated_config: true}
+    defaults: {queries_dir: queries, output_dir: store, crud: {auto_clean: true}}
+    tables:
+      _users: {primary_column: id, crud: {methods: {get: {}}}}
+`)
+		ddl := "CREATE TABLE _users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
+		require.NoError(t, os.WriteFile(filepath.Join(root, "sql", "migrations", "001_init.sql"), []byte(ddl), 0o600))
+		reject(t, root, o, "_users_gen.sql", "Go ignores")
+
+		// SQL-only generation has no Go filename constraints.
+		_, err := o.Generate(t.Context(), GenerateOpts{Targets: []string{"crud"}})
+		require.NoError(t, err)
+		require.FileExists(t, filepath.Join(root, "queries", "_users_gen.sql"))
+	})
+
+	t.Run("handwritten", func(t *testing.T) {
+		root, _, o := queryProject(t, `    sqlc: {packages: [{queries: [a], output_dir: store}]}
+`)
+		writeQuery(t, root, "a/_users.sql", "ListUsers")
+		reject(t, root, o, "_users.sql", "Go ignores")
+	})
+
+	t.Run("case collision", func(t *testing.T) {
+		root, _, o := queryProject(t, `    sqlc: {packages: [{queries: [a, b], output_dir: store}]}
+`)
+		writeQuery(t, root, "a/users.sql", "ListUsers")
+		writeQuery(t, root, "b/Users.sql", "ReadUsers")
+		reject(t, root, o, "users.sql", "Users.sql", "differ only in case")
+	})
+}
+
+func TestQueryFilenameCaseAcrossPackages(t *testing.T) {
+	root, _, o := queryProject(t, `    sqlc:
+      defaults: {emit_interface: true}
+      packages:
+        - {queries: [a], output_dir: store}
+        - {queries: [b], output_dir: reports}
+`)
+	writeQuery(t, root, "a/users.sql", "ListUsers")
+	writeQuery(t, root, "b/Users.sql", "ReadUsers")
+	tree := stableQueries(t, root, o)
+	require.Contains(t, tree["store/users.sql.go"], "ListUsers(")
+	require.Contains(t, tree["reports/Users.sql.go"], "ReadUsers(")
+}

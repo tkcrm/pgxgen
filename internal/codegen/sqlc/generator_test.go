@@ -264,3 +264,47 @@ func TestSharedPackageWorkerInvocations(t *testing.T) {
 	require.NotEmpty(t, files)
 	require.NoDirExists(t, filepath.Join(root, "store"))
 }
+
+func TestQueryFilenames(t *testing.T) {
+	for _, tc := range []struct{ name, first, second, problem string }{
+		{"ignored", "_list.sql", "other.sql", "Go ignores"},
+		{"case collision", "users.sql", "Users.sql", "differ only in case"},
+		{"unicode collision", "site.sql", "ſite.sql", "differ only in case"},
+		{"same spelling", "list.sql", "list.sql", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, s := sqlcProject(t, "id")
+			if tc.first != "list.sql" {
+				require.NoError(t, os.Rename(filepath.Join(root, "queries", "list.sql"), filepath.Join(root, "queries", tc.first)))
+			}
+			s.Tables["orders"] = config.TableConfig{QueriesDir: "more"}
+			require.NoError(t, os.Mkdir(filepath.Join(root, "more"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "more", tc.second), []byte("-- name: Other :one\nSELECT 1;"), 0o600))
+
+			prepared, err := Prepare(root, s)
+			require.NoError(t, err)
+			err = prepared.SelectQueries(t.Context(), root, nil, nil, nil, nil)
+			called := false
+			g := NewGenerator(logger.New(), root)
+			g.invoke = func(context.Context, string) error {
+				called = true
+				return nil
+			}
+			standaloneErr := g.Run(s)
+			if tc.problem == "" {
+				require.NoError(t, err)
+				require.NoError(t, standaloneErr)
+				require.True(t, called)
+				return
+			}
+			for _, problem := range []error{err, standaloneErr} {
+				require.ErrorContains(t, problem, tc.problem)
+				require.ErrorContains(t, problem, tc.first)
+				if tc.first != "_list.sql" {
+					require.ErrorContains(t, problem, tc.second)
+				}
+			}
+			require.False(t, called)
+		})
+	}
+}

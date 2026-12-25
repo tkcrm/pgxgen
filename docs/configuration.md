@@ -302,6 +302,19 @@ one query namespace and must agree on the effective
 `query_parameter_limit`. The default is 1. A query source cannot feed
 two different packages in one schema.
 
+sqlc derives Go filenames from the SQL filenames. Go ignores files
+starting with `_`, so rename handwritten inputs such as `_users.sql`
+to `users.sql`. If a table named `_users` produces `_users_gen.sql`,
+qualify the table key where supported. For example, SQLite's
+`main._users` produces `main__users_gen.sql.go`. Check generated method
+names after changing a table key. SQL-only generation is unaffected.
+
+Within one Go package, avoid filenames that differ only in case, even
+across directories. For example, rename `b/Users.sql` to `b/reports.sql`
+if the package already reads `a/users.sql`. Identical filenames such as
+`a/users.sql` and `b/users.sql` are allowed. sqlc combines their methods
+in a single file. Separate Go packages can reuse names independently.
+
 ## Custom SQL and templates
 
 For a custom query, set `table` to use the table's resolved query directory.

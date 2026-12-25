@@ -15,6 +15,33 @@ import (
 	"github.com/tkcrm/pgxgen/internal/sqlfmt/lexer"
 )
 
+// sqlc merges queries with identical basenames into one .sql.go file.
+// Different spellings of the same Go filename cannot coexist in a package.
+type queryFilenames map[string]string
+
+func (names queryFilenames) add(file string) error {
+	base := filepath.Base(file)
+	if strings.HasPrefix(base, "_") {
+		return fmt.Errorf("query file %q would generate %q, which Go ignores. Use a query filename without a leading underscore", file, base+".go")
+	}
+	// Use the smallest rune in each SimpleFold cycle, matching Go's
+	// strings.EqualFold comparison without a pairwise scan.
+	key := strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, base)
+	if prev, ok := names[key]; ok && filepath.Base(prev) != base {
+		return fmt.Errorf("query files %q and %q generate Go filenames that differ only in case. Rename one file or use separate packages", prev, file)
+	}
+	names[key] = file
+	return nil
+}
+
 // sqlc reports only the second declaration and exits the process on a
 // duplicate. Check each package's query namespace before invoking it.
 func prepareQueries(configDir string, entries []sqlcSQLEntry) error {
@@ -35,7 +62,10 @@ func resolveQueries(ctx context.Context, configDir string, entries []sqlcSQLEntr
 		}
 		entry := &entries[i]
 		files := entry.selected
+		var filenames queryFilenames
 		if files == nil {
+			// Standalone generators have no SelectQueries preflight.
+			filenames = make(queryFilenames)
 			files, err = overlay.files(dir, entry.Queries)
 		}
 		if err != nil {
@@ -61,6 +91,11 @@ func resolveQueries(ctx context.Context, configDir string, entries []sqlcSQLEntr
 					return fmt.Errorf("query file %q has conflicting destinations %q and %q", file, previous, out)
 				}
 				continue
+			}
+			if filenames != nil {
+				if err := filenames.add(file); err != nil {
+					return err
+				}
 			}
 			owners[key] = out
 			rel, err := filepath.Rel(dir, file)

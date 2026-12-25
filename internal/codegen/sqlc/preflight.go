@@ -149,6 +149,7 @@ func (p *PreparedConfig) SelectQueries(ctx context.Context, configDir string, pl
 	seen := make(queryFiles)
 	entries := p.cfg.SQL[:0]
 	for _, entry := range p.cfg.SQL {
+		filenames := make(queryFilenames)
 		for _, source := range entry.Queries {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -219,6 +220,9 @@ func (p *PreparedConfig) SelectQueries(ctx context.Context, configDir string, pl
 					}
 					entry.filtered = true
 					continue
+				}
+				if err := filenames.add(file); err != nil {
+					return err
 				}
 				owners[key] = entry.Gen.Go.Out
 				entry.selected = append(entry.selected, file)
