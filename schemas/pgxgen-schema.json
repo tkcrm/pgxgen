@@ -184,6 +184,32 @@
         }
       }
     },
+    "sqlcGoType": {
+      "description": "A Go type string or a mapping with a required type. A package alias requires an import path.",
+      "oneOf": [
+        { "type": "string", "pattern": "\\S" },
+        {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "type": "string", "pattern": "\\S" },
+            "import": { "type": "string", "pattern": "^\\S*$" },
+            "package": { "type": "string" },
+            "pointer": { "type": "boolean" },
+            "slice": { "type": "boolean" }
+          },
+          "if": {
+            "required": ["package"],
+            "properties": { "package": { "minLength": 1 } }
+          },
+          "then": {
+            "required": ["import"],
+            "properties": { "import": { "minLength": 1 } }
+          }
+        }
+      ]
+    },
     "sqlc": {
       "type": "object",
       "additionalProperties": false,
@@ -308,21 +334,7 @@
                     "type": "string",
                     "description": "SQL type to override (e.g. `uuid`, `jsonb`)."
                   },
-                  "go_type": {
-                    "description": "Go type to use. Either a fully-qualified string (`github.com/google/uuid.UUID`) or an object with explicit `type` and `import` keys.",
-                    "oneOf": [
-                      { "type": "string" },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "type": { "type": "string" },
-                          "import": { "type": "string" },
-                          "package": { "type": "string" },
-                          "pointer": { "type": "boolean" }
-                        }
-                      }
-                    ]
-                  },
+                  "go_type": { "$ref": "#/definitions/sqlcGoType" },
                   "nullable": {
                     "type": "boolean",
                     "description": "If true, the override only applies to nullable columns of `db_type`."
@@ -342,21 +354,7 @@
                     "type": "string",
                     "description": "Fully-qualified column reference, `table.column` (e.g. `users.email`)."
                   },
-                  "go_type": {
-                    "description": "Override the Go type for this specific column. String or object form, same shape as `types[].go_type`.",
-                    "oneOf": [
-                      { "type": "string" },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "type": { "type": "string" },
-                          "import": { "type": "string" },
-                          "package": { "type": "string" },
-                          "pointer": { "type": "boolean" }
-                        }
-                      }
-                    ]
-                  },
+                  "go_type": { "$ref": "#/definitions/sqlcGoType" },
                   "go_struct_tag": {
                     "type": "string",
                     "description": "Extra struct tag appended to this column's field (e.g. `validate:\"required,email\"`)."

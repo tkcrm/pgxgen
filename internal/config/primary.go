@@ -11,7 +11,7 @@ import (
 // yaml.v3 skips null elements when decoding into []string. A silently shortened
 // key could update multiple rows. Inspect the original nodes, including merged
 // fields, to distinguish omitted keys from explicit nulls and empty strings.
-func (cfg *V2Config) checkPrimaryColumnNodes(schemas yaml.Node) error {
+func (cfg *V2Config) checkSchemaNodes(schemas yaml.Node) error {
 	if schemas.Kind == 0 {
 		return nil
 	}
@@ -36,6 +36,9 @@ func (cfg *V2Config) checkPrimaryColumnNodes(schemas yaml.Node) error {
 		return nil
 	}
 	var raw []struct {
+		Sqlc struct {
+			Overrides overrideNodes `yaml:"overrides"`
+		} `yaml:"sqlc"`
 		Defaults struct {
 			Crud struct {
 				Flags  flags          `yaml:",inline"`
@@ -53,6 +56,9 @@ func (cfg *V2Config) checkPrimaryColumnNodes(schemas yaml.Node) error {
 		return err
 	}
 	for i, schema := range raw {
+		if err := schema.Sqlc.Overrides.check(i); err != nil {
+			return err
+		}
 		if err := validate(fmt.Sprintf("schemas[%d].defaults.crud", i), schema.Defaults.Crud.Flags); err != nil {
 			return err
 		}
