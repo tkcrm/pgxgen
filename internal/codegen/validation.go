@@ -178,11 +178,8 @@ func validateSQLiteKeyOverrides(s *config.SchemaConfig, settings config.TableSet
 		default:
 			continue
 		}
-		// SQLite assigns integer affinity to declarations containing INT.
-		if strings.Contains(strings.ToUpper(col.Type), "INT") {
-			if typ := models.SQLiteFloatOverride(s, table, col); typ != "" {
-				return fmt.Errorf("%s: SQLite column %q can lose precision with the %s override. Use int64 for integer keys", field, col.Name, typ)
-			}
+		if typ := models.SQLiteLossyKeyOverride(s, table, col); typ != "" {
+			return fmt.Errorf("%s: SQLite column %q can lose distinct key values with the %s override. Use int64 for integers, string for text or float64 for real keys", field, col.Name, typ)
 		}
 	}
 	return nil

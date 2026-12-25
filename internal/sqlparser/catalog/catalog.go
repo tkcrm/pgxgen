@@ -67,13 +67,14 @@ type Column struct {
 	Default      string // raw SQL expression, e.g. "uuid_generate_v4()", "CURRENT_TIMESTAMP"
 	IsPrimary    bool
 
-	SerialType     string // Original PostgreSQL serial shorthand while its default remains active.
-	AutoIncrement  bool   // MySQL AUTO_INCREMENT or explicit SQLite AUTOINCREMENT.
-	RowIDAlias     bool   // SQLite single-column INTEGER PRIMARY KEY, including implicit assignment.
-	SQLiteUntyped  bool   // An omitted SQLite type has no affinity, unlike an explicit ANY.
-	PrimaryKeyDesc bool   // Inline SQLite PRIMARY KEY DESC is not a rowid alias.
-	Generated      *GeneratedColumn
-	Identity       *Identity // PostgreSQL generated identity, distinct from an ordinary default.
+	SerialType        string // Original PostgreSQL serial shorthand while its default remains active.
+	AutoIncrement     bool   // MySQL AUTO_INCREMENT or explicit SQLite AUTOINCREMENT.
+	RowIDAlias        bool   // SQLite single-column INTEGER PRIMARY KEY, including implicit assignment.
+	SQLiteUntyped     bool   // An omitted SQLite type has no affinity, unlike an explicit ANY.
+	PrimaryKeyDesc    bool   // Inline SQLite PRIMARY KEY DESC is not a rowid alias.
+	SQLiteSQLCNotNull bool   // sqlc uses inline NOT NULL and PRIMARY KEY, independently of SQLite storage rules.
+	Generated         *GeneratedColumn
+	Identity          *Identity // PostgreSQL generated identity, distinct from an ordinary default.
 }
 
 // IsNullable reports whether the column can store NULL.

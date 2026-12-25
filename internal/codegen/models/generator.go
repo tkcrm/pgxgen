@@ -368,10 +368,10 @@ func typeOverride(cfg *config.ModelsConfig, tableName string, col *catalog.Colum
 	return fieldType{}, "engine mapping"
 }
 
-// SQLiteFloatOverride checks both shared fields and sqlc query types. sqlc
+// SQLiteLossyKeyOverride checks both shared fields and sqlc query types. sqlc
 // compares db_type exactly and supports wildcards in column overrides.
 // Shared models use normalized type names and exact column names.
-func SQLiteFloatOverride(s *config.SchemaConfig, table *catalog.Table, col *catalog.Column) string {
+func SQLiteLossyKeyOverride(s *config.SchemaConfig, table *catalog.Table, col *catalog.Column) string {
 	var overrides config.SqlcOverridesConfig
 	if s.Sqlc != nil && s.Sqlc.Overrides != nil {
 		overrides = *s.Sqlc.Overrides
@@ -381,25 +381,25 @@ func SQLiteFloatOverride(s *config.SchemaConfig, table *catalog.Table, col *cata
 		overrides.Columns = overrides.QualifiedColumns("main")
 		if !slices.Contains(s.Models.SkipTables, table.Name) {
 			typ, _ := typeOverride(s.Models, schema+"."+table.Name, col, &overrides)
-			if name := typ.floatName(); name != "" {
+			if name := typ.lossySQLiteKeyType(col.Type); name != "" {
 				return name
 			}
 		}
 	}
 	for _, o := range overrides.Columns {
 		if o.GoType != nil && sqliteColumnMatches(o.Column, schema, table.Name, cmp.Or(col.SQLCName, col.Name)) {
-			return sqlcFieldType(o.GoType).floatName()
+			return sqlcFieldType(o.GoType).lossySQLiteKeyType(col.Type)
 		}
 	}
 	for _, o := range overrides.Types {
-		if o.DbType == col.Type && o.Nullable == !col.NotNull {
-			return sqlcFieldType(o.GoType).floatName()
+		if o.DbType == col.Type && o.Nullable == !col.SQLiteSQLCNotNull {
+			return sqlcFieldType(o.GoType).lossySQLiteKeyType(col.Type)
 		}
 	}
 	return ""
 }
 
-func (t fieldType) floatName() string {
+func (t fieldType) lossySQLiteKeyType(decl string) string {
 	if t.slice || t.importPath != "" && t.importPath != "database/sql" {
 		return ""
 	}
@@ -409,9 +409,28 @@ func (t fieldType) floatName() string {
 	} else if suffix, ok := strings.CutPrefix(name, "database/sql."); ok {
 		name = "sql." + suffix
 	}
-	switch name {
-	case "float32", "float64", "sql.NullFloat64", "sql.Null[float32]", "sql.Null[float64]":
+	// SQLite checks INT before CHAR, CLOB or TEXT. A text key such as
+	// "01" can be scanned as a number and rebound as the distinct key "1".
+	decl = strings.ToUpper(decl)
+	integer := strings.Contains(decl, "INT")
+	text := !integer && (strings.Contains(decl, "CHAR") || strings.Contains(decl, "CLOB") || strings.Contains(decl, "TEXT"))
+	base := name
+	if inner, ok := strings.CutPrefix(name, "sql.Null["); ok {
+		base = strings.TrimLeft(strings.TrimSuffix(inner, "]"), "*")
+	}
+	switch base {
+	case "bool", "sql.NullBool", "float32":
+		// SQLite REAL uses 64 bits, so even real keys can round in float32.
 		return name
+	case "float64", "sql.NullFloat64":
+		if integer || text {
+			return name
+		}
+	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+		"uintptr", "byte", "rune", "sql.NullByte", "sql.NullInt16", "sql.NullInt32", "sql.NullInt64":
+		if text {
+			return name
+		}
 	}
 	return ""
 }

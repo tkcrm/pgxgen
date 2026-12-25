@@ -50,11 +50,17 @@ schemas:
 	return dir, codegen.NewOrchestrator(logger.New(), cfg, path)
 }
 
-func TestSQLiteNumericKeys(t *testing.T) {
+func TestSQLiteLossyKeys(t *testing.T) {
 	for _, models := range []string{"local", "shared"} {
 		for _, tc := range []struct{ name, columns, key, methods, field, column string }{
 			{"infer", "id NUMERIC NOT NULL PRIMARY KEY", "infer_primary_key: true", "delete: {}", "infer_primary_key", "id"},
 			{"composite", "tenant INTEGER NOT NULL, id dEcImAl(20,0) NOT NULL, PRIMARY KEY(tenant,id)", "infer_primary_key: true", "get: {}", "infer_primary_key", "id"},
+			{"date", "id DATE NOT NULL PRIMARY KEY", "infer_primary_key: true", "delete: {}", "infer_primary_key", "id"},
+			{"datetime", "id DaTeTiMe NOT NULL PRIMARY KEY", "infer_primary_key: true", "delete: {}", "infer_primary_key", "id"},
+			{"timestamp", "tenant INTEGER NOT NULL, id [timestamp](3) NOT NULL, PRIMARY KEY(tenant,id)", "infer_primary_key: true", "get: {}", "infer_primary_key", "id"},
+			{"boolean", "id BOOLEAN NOT NULL PRIMARY KEY", "infer_primary_key: true", "delete: {}", "infer_primary_key", "id"},
+			{"bool", "id bool(1) NOT NULL PRIMARY KEY", "infer_primary_key: true", "delete: {}", "infer_primary_key", "id"},
+			{"boolean cursor", "id INTEGER PRIMARY KEY, flag BOOL NOT NULL", "", "find: {cursor: {columns: [flag, id]}}", "cursor", "flag"},
 			{"cursor key", "id NUMERIC NOT NULL PRIMARY KEY", "primary_column: id", "find: {cursor: {columns: [id], direction: DESC}}", "cursor", "id"},
 			{"cursor order", "id INTEGER PRIMARY KEY, price DECIMAL(20,2) NOT NULL", "", "find: {cursor: {columns: [price, id], direction: ASC}}", "cursor", "price"},
 			{"quoted", `id "NuMeRiC"(20) NOT NULL PRIMARY KEY`, "", "find: {cursor: {columns: [id]}}", "cursor", "id"},
@@ -77,21 +83,83 @@ func TestSQLiteNumericKeys(t *testing.T) {
 	}
 }
 
-func TestSQLiteNumericKeyOverride(t *testing.T) {
-	_, o := sqliteKeysProject(t, "shared", "id NUMERIC NOT NULL PRIMARY KEY", "infer_primary_key: true", "delete: {}", func(s *config.SchemaConfig) {
-		s.Sqlc.Overrides = &config.SqlcOverridesConfig{
-			Columns: []config.SqlcColumnOverride{{Column: "users.id", GoType: "int64"}},
-		}
-	})
-	require.ErrorContains(t, o.Validate(), "INTEGER")
+func TestSQLiteLossyKeyOverride(t *testing.T) {
+	for _, decl := range []string{"NUMERIC", "DATETIME", "BOOLEAN"} {
+		t.Run(decl, func(t *testing.T) {
+			_, o := sqliteKeysProject(t, "shared", "id "+decl+" NOT NULL PRIMARY KEY", "infer_primary_key: true", "delete: {}", func(s *config.SchemaConfig) {
+				s.Sqlc.Overrides = &config.SqlcOverridesConfig{
+					Columns: []config.SqlcColumnOverride{{Column: "users.id", GoType: "int64"}},
+				}
+			})
+			require.ErrorContains(t, o.Validate(), "INTEGER")
+		})
+	}
 }
 
-func TestSQLiteExplicitNumericKeys(t *testing.T) {
-	for _, key := range []string{"primary_column: id", "primary_columns: [id]"} {
-		t.Run(key, func(t *testing.T) {
-			_, o := sqliteKeysProject(t, "local", "id NUMERIC NOT NULL PRIMARY KEY", key+"\n        infer_primary_key: true", "delete: {}")
-			require.NoError(t, o.Validate())
-		})
+func TestSQLiteExplicitKeys(t *testing.T) {
+	for _, decl := range []string{"NUMERIC", "DATETIME", "BOOLEAN"} {
+		for _, key := range []string{"primary_column: id", "primary_columns: [id]"} {
+			t.Run(decl+"/"+key, func(t *testing.T) {
+				_, o := sqliteKeysProject(t, "local", "id "+decl+" NOT NULL PRIMARY KEY", key+"\n        infer_primary_key: true", "delete: {}")
+				require.NoError(t, o.Validate())
+			})
+		}
+	}
+}
+
+func TestSQLiteKeyConversions(t *testing.T) {
+	for _, models := range []string{"local", "shared"} {
+		for _, tc := range []struct{ decl, typ string }{
+			{"TEXT", "bool"},
+			{"TEXT", "int64"},
+			{"TEXT", "float64"},
+			{"VaRChar(8)", "database/sql.NullInt64"},
+			{"CLOB", "database/sql.Null[uint]"},
+			{"TEXT", "rune"},
+			{"REAL", "float32"},
+			{"DOUBLE PRECISION", "database/sql.Null[float32]"},
+			{"FLOAT", "*float32"},
+		} {
+			t.Run(models+"/"+tc.decl+"/"+tc.typ, func(t *testing.T) {
+				_, o := sqliteKeysProject(t, models, "id "+tc.decl+" NOT NULL PRIMARY KEY", "infer_primary_key: true", "delete: {}", func(s *config.SchemaConfig) {
+					s.Sqlc.Overrides = &config.SqlcOverridesConfig{
+						Columns: []config.SqlcColumnOverride{{Column: "users.id", GoType: tc.typ}},
+					}
+				})
+				require.ErrorContains(t, o.Validate(), "override")
+			})
+		}
+	}
+}
+
+func TestSQLiteKeyOverrideNullability(t *testing.T) {
+	// sqlc only uses inline constraints for nullable overrides. Shared
+	// models use the actual column nullability from the catalog.
+	for _, models := range []string{"local", "shared"} {
+		for _, tc := range []struct {
+			columns, dbType, typ  string
+			nullable, sqlc, model bool
+		}{
+			{"id TEXT PRIMARY KEY", "TEXT", "bool", false, true, false},
+			{"id TEXT PRIMARY KEY", "TEXT", "bool", true, false, true},
+			{"id INTEGER, PRIMARY KEY(id)", "INTEGER", "float64", true, true, false},
+			{"id INTEGER, PRIMARY KEY(id)", "INTEGER", "float64", false, false, true},
+			{"id INTEGER NOT NULL, PRIMARY KEY(id)", "INTEGER", "float64", true, false, false},
+		} {
+			t.Run(fmt.Sprintf("%s/%s/nullable=%t", models, tc.columns, tc.nullable), func(t *testing.T) {
+				_, o := sqliteKeysProject(t, models, tc.columns, "infer_primary_key: true", "delete: {}", func(s *config.SchemaConfig) {
+					s.Sqlc.Overrides = &config.SqlcOverridesConfig{
+						Types: []config.SqlcTypeOverride{{DbType: tc.dbType, GoType: tc.typ, Nullable: tc.nullable}},
+					}
+				})
+				err := o.Validate()
+				if tc.sqlc || models == "shared" && tc.model {
+					require.ErrorContains(t, err, tc.typ)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
 	}
 }
 
@@ -105,22 +173,30 @@ func TestSQLiteIntegerKeyClient(t *testing.T) {
 				"find: {cursor: {columns: [id], direction: DESC}}, delete: {}")
 			_, err := o.Generate(t.Context(), codegen.GenerateOpts{})
 			require.NoError(t, err)
-			data, err := os.ReadFile("testdata/sqlite_keys_test.go")
-			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "store", "sqlite_keys_test.go"), data, 0o600))
-			cmd := exec.CommandContext(t.Context(), "go", "test", "-mod=readonly", "-count=1", "./store")
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
-			output, err := cmd.CombinedOutput()
-			require.NoError(t, err, "%s", output)
+			testSQLiteKeyClient(t, dir, "sqlite_keys_test.go")
 		})
 	}
+}
+
+func testSQLiteKeyClient(t *testing.T, dir, fixture string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", fixture))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "store", fixture), data, 0o600))
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-mod=readonly", "-count=1", "./store")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
 }
 
 func TestSQLiteIntegerKeyOverrides(t *testing.T) {
 	for _, models := range []string{"local", "shared"} {
 		for _, tc := range []struct{ name, sqlc, model, localWant, sharedWant string }{
 			{"column", "columns: [{column: users.id, go_type: float64}]", "", "float64", "float64"},
+			{"bool", "columns: [{column: users.id, go_type: bool}]", "", "bool", "bool"},
+			{"nullable bool", "columns: [{column: users.id, go_type: {import: database/sql, type: NullBool}}]", "", "sql.NullBool", "sql.NullBool"},
+			{"generic bool", "", "sql.Null[bool]", "", "sql.Null[bool]"},
 			{"nullable float", "columns: [{column: users.id, go_type: database/sql.NullFloat64}]", "", "sql.NullFloat64", "sql.NullFloat64"},
 			{"nullable float map", "columns: [{column: users.id, go_type: {import: database/sql, type: NullFloat64}}]", "", "sql.NullFloat64", "sql.NullFloat64"},
 			{"generic float", "columns: [{column: users.id, go_type: 'database/sql.Null[float64]'}]", "", "sql.Null[float64]", "sql.Null[float64]"},

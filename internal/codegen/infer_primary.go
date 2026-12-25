@@ -34,7 +34,7 @@ func (o *Orchestrator) resolvePrimaryKeys(ctx context.Context, in *schemaInput) 
 				if !col.IsPrimary {
 					continue
 				}
-				if err := crud.ValidateSQLiteNumericKey(col); err != nil {
+				if err := crud.ValidateSQLiteKey(col); err != nil {
 					return fmt.Errorf("tables.%s.infer_primary_key: %w", key, err)
 				}
 			}

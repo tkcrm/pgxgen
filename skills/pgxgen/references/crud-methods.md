@@ -298,6 +298,27 @@ integer identifiers. This check applies to local and shared models even
 with `sqlc.overrides` or `models.type_overrides`. A type override alone
 cannot guarantee exact storage and retrieval.
 
+For SQLite, pgxgen also rejects inferred keys declared as `DATE`, `DATETIME` or
+`TIMESTAMP`. The driver can read two different keys such as
+`2020-01-01 00:00:00.000` and `2020-01-01 00:00:00` as the same
+`time.Time`. Reusing that value in an update or delete can target the
+other row. Use integer epoch values with enough precision or store
+timestamps as `TEXT NOT NULL` in a single format and time zone.
+
+Avoid `BOOL`, `BOOLEAN` and Go boolean overrides for inferred keys and
+cursor columns. pgxgen rejects them because distinct SQLite values
+such as the text `'true'` and the integer `1` can both become Go `true`.
+Use an `INTEGER` column with a constraint limiting it to 0 and 1 for
+a binary flag, and keep the generated integer type.
+
+For text keys, keep the default Go `string` type. pgxgen rejects numeric
+overrides because distinct keys such as `'01'` and `'1'` would both become
+the integer `1` when read. This rule also applies to cursor columns.
+
+For floating-point keys (`REAL`, `DOUBLE` or `FLOAT`), keep the default
+`float64` type. pgxgen rejects conversion to `float32` because it can
+round two different values to the same key.
+
 For integer keys, pgxgen also rejects `float32` and `float64` overrides
 that apply to a shared field or a sqlc query, including `sql.NullFloat64`,
 `sql.Null[float32]` and `sql.Null[float64]`. Keep the default `int64` mapping
@@ -473,7 +494,7 @@ and stop on an empty page. Preserve timestamp precision and keep filters
 fixed between calls. Changes to ordering values between calls may move
 rows across the page boundary.
 
-For SQLite, pgxgen rejects `NUMERIC` and `DECIMAL` anywhere in a cursor,
+For SQLite, pgxgen rejects `NUMERIC`, `DECIMAL`, `BOOL` and `BOOLEAN` in a cursor,
 even with an explicit CRUD key. Rounding a page boundary can repeat or skip rows.
 The same [type and override rules](#use-the-declared-primary-key) apply
 as for inferred keys.
