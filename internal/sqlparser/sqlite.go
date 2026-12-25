@@ -398,12 +398,14 @@ func (ct *sqliteCreateTable) resolveKey(n sqliteparser.ICreate_table_stmtContext
 func sqliteProcessColumnConstraint(col *catalog.Column, c *sqliteparser.Column_constraintContext, ct *sqliteCreateTable) {
 	if c.PRIMARY_() != nil && c.KEY_() != nil {
 		col.IsPrimary = true
+		col.SQLiteSQLCNotNull = true
 		col.AutoIncrement = c.AUTOINCREMENT_() != nil
 		col.PrimaryKeyDesc = c.Asc_desc() != nil && c.Asc_desc().DESC_() != nil
 		return
 	}
 	if c.NOT_() != nil && c.NULL_() != nil {
 		col.NotNull = true
+		col.SQLiteSQLCNotNull = true
 		return
 	}
 	if c.AS_() != nil {

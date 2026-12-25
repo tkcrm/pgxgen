@@ -73,13 +73,8 @@ func (g *Generator) cursorColumns(table string, id identifiers, columns []string
 		case col.IsNullable():
 			return nil, fmt.Errorf("columns[%d] %q is nullable", i, column)
 		case id.dialect == "sqlite":
-			if err := ValidateSQLiteNumericKey(col); err != nil {
+			if err := ValidateSQLiteKey(col); err != nil {
 				return nil, fmt.Errorf("columns[%d] %w", i, err)
-			}
-			// Drivers can rebind timestamps ending in .000 without the fraction.
-			switch sqliteBaseType(col.Type) {
-			case "DATE", "DATETIME", "TIMESTAMP":
-				return nil, fmt.Errorf("columns[%d] %q uses SQLite %s, which may lose precision or formatting on round trip, use INTEGER epoch values or fixed-width TEXT", i, column, col.Type)
 			}
 		}
 		names = append(names, name)
@@ -99,13 +94,18 @@ func sqliteBaseType(typ string) string {
 	return strings.ToUpper(strings.Trim(base, " []`'\""))
 }
 
-// ValidateSQLiteNumericKey rejects keys that can round to a different row.
-// Both sqlc and the shared model mapper use float64 for decimal-prefixed types.
-// A Go override alone cannot guarantee how SQLite stores and rebinds a value.
-func ValidateSQLiteNumericKey(col *catalog.Column) error {
+// ValidateSQLiteKey guards inferred keys and cursor values. A driver can
+// read distinct stored keys as the same Go value and bind the wrong row
+// on the next query. A Go override cannot guarantee canonical storage.
+func ValidateSQLiteKey(col *catalog.Column) error {
 	base := sqliteBaseType(col.Type)
-	if base == "NUMERIC" || strings.HasPrefix(base, "DECIMAL") {
+	switch {
+	case base == "NUMERIC" || strings.HasPrefix(base, "DECIMAL"):
 		return fmt.Errorf("column %q uses SQLite %s, which can lose precision in float64. Use INTEGER for whole numbers", col.Name, col.Type)
+	case base == "DATE" || base == "DATETIME" || base == "TIMESTAMP":
+		return fmt.Errorf("column %q uses SQLite %s, which may lose precision or formatting on round trip, use INTEGER epoch values or fixed-width TEXT", col.Name, col.Type)
+	case base == "BOOL" || base == "BOOLEAN":
+		return fmt.Errorf("column %q uses SQLite %s, which can map distinct keys to the same boolean. Use INTEGER with 0 or 1", col.Name, col.Type)
 	}
 	return nil
 }
