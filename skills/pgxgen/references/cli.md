@@ -342,6 +342,12 @@ For both modes, provide a
 single v1 document with at least one entry in `sqlc` or `generate.models`.
 Each entry needs a `schema_dir`. Older files can omit `version`.
 
+Migration derives project schema names from directory names. Both
+`a/migrations` and `b/migrations` normally suggest `main`. The first
+keeps `main`, and the next gets `main_2` or the next available suffix.
+Names from other directories are reserved first. Review these names
+before enabling cleanup or using them in `pgxgen explain`.
+
 Without `--sqlc-config`, pgxgen looks for `sqlc.yaml` next to the pgxgen
 config. A missing default file is optional. An explicit path must be nonempty
 and readable. Relative paths inside each YAML file use that file's directory.

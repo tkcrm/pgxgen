@@ -190,6 +190,8 @@ func ConvertV1ToV2(pgxgenData []byte, pgxgenPath, sqlcPath string) ([]byte, erro
 		})
 	}
 
+	uniqueMigrationNames(v2.Schemas)
+
 	if sqlcPath != "" {
 		if err := migrateSQLC(v2.Schemas, len(v1.Sqlc), pgxgenPath, sqlcPath); err != nil {
 			return nil, fmt.Errorf("migrate sqlc config %q: %w", sqlcPath, err)
@@ -292,6 +294,32 @@ func migrateMethodsMap(methods map[string]v1Method) map[string]*MethodConfig {
 		result[methodType] = mc
 	}
 	return result
+}
+
+// Reserve every inferred name before assigning suffixes. For example,
+// a later main_2 directory keeps its name even after two migrations dirs.
+func uniqueMigrationNames(schemas []SchemaConfig) {
+	used := make(map[string]bool, len(schemas))
+	for _, schema := range schemas {
+		used[schema.Name] = true
+	}
+	next := make(map[string]int)
+	for i := range schemas {
+		base := schemas[i].Name
+		if next[base] == 0 {
+			next[base] = 2
+			continue
+		}
+		for {
+			name := fmt.Sprintf("%s_%d", base, next[base])
+			next[base]++
+			if !used[name] {
+				used[name] = true
+				schemas[i].Name = name
+				break
+			}
+		}
+	}
 }
 
 func inferSchemaName(schemaDir string) string {
