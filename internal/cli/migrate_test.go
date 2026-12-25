@@ -190,3 +190,41 @@ sqlc:
 	require.Equal(t, []string{"id IS NOT NULL"}, methods["update"].WhereAdditional)
 	require.Equal(t, "UpdateActive", methods["update"].Name)
 }
+
+func TestMigrateDuplicateSchemaNames(t *testing.T) {
+	const source = `version: "1"
+sqlc:
+  - schema_dir: a/migrations
+    crud:
+      auto_remove_generated_files: true
+      tables: {users: {primary_column: id, output_dir: a/queries, methods: {get: {}}}}
+  - schema_dir: b/migrations
+    crud:
+      auto_remove_generated_files: true
+      tables: {users: {primary_column: id, output_dir: b/queries, methods: {get: {}}}}
+generate:
+  models:
+    - {schema_dir: main_2, output_dir: c/models, package_name: models}
+    - {schema_dir: d/sql, output_dir: d/models, package_name: models}
+`
+	path := migrationFile(t, source)
+	for _, name := range []string{"a/migrations", "b/migrations", "main_2", "d/sql"} {
+		dir := filepath.Join(filepath.Dir(path), name)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "users.sql"), []byte("CREATE TABLE users (id INT PRIMARY KEY);"), 0o600))
+	}
+
+	preview, err := config.MigrateV1ToV2(path, "")
+	require.NoError(t, err)
+	require.NoError(t, migrateFile(t, path))
+	require.Equal(t, source, readMigrationFile(t, path+".v1.bak"))
+	require.Equal(t, string(preview), readMigrationFile(t, path))
+	require.NoError(t, runProject(t, path, "validate"))
+	cfg, err := config.LoadV2Config(path)
+	require.NoError(t, err)
+	names := make([]string, len(cfg.Schemas))
+	for i, schema := range cfg.Schemas {
+		names[i] = schema.Name
+	}
+	require.Equal(t, []string{"main", "main_3", "main_2", "main_4"}, names)
+}

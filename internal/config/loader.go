@@ -78,7 +78,7 @@ func decodeV2Config(path string, data []byte) (*V2Config, error) {
 		}
 	}
 
-	if err := cfg.checkPrimaryColumnNodes(vd.Schemas); err != nil {
+	if err := cfg.checkSchemaNodes(vd.Schemas); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	// Apply defaults

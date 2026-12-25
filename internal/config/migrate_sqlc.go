@@ -385,28 +385,12 @@ func validMigrationGoType(value any) bool {
 		}
 		return false
 	case map[string]any:
-		name, _ := v["type"].(string)
-		for key, item := range v {
-			switch key {
-			case "type", "import", "package":
-				if _, ok := item.(string); !ok {
-					return false
-				}
-			case "pointer", "slice":
-				if _, ok := item.(bool); !ok {
-					return false
-				}
-			default:
-				return false
-			}
-		}
-		path, _ := v["import"].(string)
-		pkg, _ := v["package"].(string)
-		if pkg != "" && (path == "" || !token.IsIdentifier(pkg) || pkg == "_") {
+		if checkGoTypeMapping("go_type", v) != nil {
 			return false
 		}
-		if path != "" {
-			return module.CheckImportPath(path) == nil && token.IsIdentifier(name) && name != "_"
+		name, _ := v["type"].(string)
+		if path, _ := v["import"].(string); path != "" {
+			return token.IsIdentifier(name) && name != "_"
 		}
 		// Allow local pointer, slice and composite type expressions.
 		spec, err := parser.ParseFile(token.NewFileSet(), "", "package p\ntype T "+name, parser.SkipObjectResolution)

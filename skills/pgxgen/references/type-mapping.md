@@ -369,6 +369,12 @@ choose its qualifier, for example
 Use sqlc overrides for separate nullable mappings or to apply the same type
 to generated queries.
 
+In `sqlc.overrides.types` and `sqlc.overrides.columns`, `go_type` takes a
+string or a mapping. A mapping requires `type`. The optional `import` and
+`package` fields are strings. Set `import` when specifying a package alias.
+Use YAML booleans for `pointer` and `slice`. Unknown keys such as `pointr`
+fail validation even when the project generates only models.
+
 ### In sqlc overrides
 
 ```yaml
