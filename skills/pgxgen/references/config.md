@@ -439,10 +439,17 @@ not search the rest of the project.
 Use distinct schema names and keep tracked outputs under the config
 directory, outside hidden directories and away from symlinks. Shared
 constants require every contributing schema to opt in. Removing an entire
-schema or disabling cleanup retains its files and history. To clean up
+schema retains its files and history. To clean up
 before retiring a schema, remove its tables, custom queries and models and
 generate once while the schema still has cleanup enabled. Diagnostic sqlc
 snapshots remain separate.
+
+Disabling `auto_clean` stops deletion and tracking of new paths. When
+pgxgen regenerates an already tracked file it still checks for manual
+edits, keeps the SQL marker and updates the manifest with that file.
+Before turning cleanup back on, move any known generated files created
+at new, untracked paths aside as in step 1. Preview again to check for
+deletions of obsolete tracked files.
 
 A modified tracked file, malformed manifest or ownership conflict stops the
 run. Save local edits elsewhere and restore the matching generated files

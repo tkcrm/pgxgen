@@ -337,8 +337,14 @@ func TestAutoCleanSharedOwners(t *testing.T) {
 	before := projectTree(t, root)
 	require.Contains(t, before["names/constants_gen.go"], "TableUsers")
 	require.Contains(t, before["names/constants_gen.go"], "TablePosts")
+	// A disabled owner must not transfer a shared package to another
+	// set of contributors just because the filename stayed the same.
 	second.Defaults.Crud.AutoClean = false
 	cfg.Schemas[0].Defaults.Constants = nil
+	_, err = o.Generate(t.Context(), opts)
+	require.ErrorContains(t, err, "ambiguous auto_clean ownership")
+	require.Equal(t, before, projectTree(t, root))
+
 	second.Defaults.Constants = nil
 	_, err = o.Generate(t.Context(), opts)
 	require.NoError(t, err)

@@ -162,11 +162,15 @@ func TestForeignClaimsManifest(t *testing.T) {
 			cfg.Schemas[0].Models = &config.ModelsConfig{PackageName: "store", OutputDir: ".pgxgen", OutputFileName: name}
 			o := NewOrchestrator(logger.New(), cfg, filepath.Join(root, configName))
 			before := projectTree(t, root)
-			require.ErrorContains(t, o.Validate(), "already owned")
+			want := "already owned"
+			if configName == owner.configName {
+				want = "auto_clean manifest"
+			}
+			require.ErrorContains(t, o.Validate(), want)
 			for _, dry := range []bool{true, false} {
 				_, err := o.Generate(t.Context(), GenerateOpts{Targets: []string{"models"}, DryRun: dry})
 				require.Equal(t, before, projectTree(t, root))
-				require.ErrorContains(t, err, "already owned")
+				require.ErrorContains(t, err, want)
 			}
 		})
 	}

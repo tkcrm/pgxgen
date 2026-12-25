@@ -69,6 +69,15 @@ func (c *cleanupPlan) check(path, dest string, owner artifact) error {
 	return c.checkClaims(dest)
 }
 
+// Check reports user edits as drift. Generation and its preview must
+// refuse them even when deletion is disabled.
+func (c *cleanupPlan) verifyExisting(path string, item artifact, data []byte) error {
+	if !c.opts.checking && (item.SHA256 != digest(data) || !item.generated(path, data)) {
+		return fmt.Errorf("refusing to change modified or unrecognized output %q", path)
+	}
+	return nil
+}
+
 // Inspect selected records before staging any query. Unselected records
 // remain in the next manifest with their previous digests.
 func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry *outputRegistry, planned, removed sqlcgen.QueryOverlay, stale map[string]bool) error {
@@ -83,10 +92,9 @@ func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry 
 		}
 		seen[name] = true
 	}
-	if len(c.enabled) > 0 {
-		if _, err := registry.file(c.file.Path, "auto_clean manifest"); err != nil {
-			return err
-		}
+	// Existing manifests can be updated even when cleanup is disabled.
+	if _, err := registry.file(c.file.Path, "auto_clean manifest"); err != nil {
+		return err
 	}
 	for _, path := range slices.Sorted(maps.Keys(c.history.Outputs)) {
 		if err := ctx.Err(); err != nil {
@@ -130,14 +138,12 @@ func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry 
 		if r.readErr != nil {
 			return r.readErr
 		}
-		// Check reports user edits as drift. Keep every path and ownership
-		// check in force, including for obsolete files.
 		if r.original != nil {
 			if r.dest != dest {
 				return fmt.Errorf("auto_clean output path %q changed during generation", path)
 			}
-			if !c.opts.checking && (item.SHA256 != digest(r.Existing) || !item.generated(path, r.Existing)) {
-				return fmt.Errorf("refusing to change modified or unrecognized output %q", path)
+			if err := c.verifyExisting(path, item, r.Existing); err != nil {
+				return err
 			}
 		}
 		c.pending[path] = r
@@ -163,11 +169,16 @@ func (c *cleanupPlan) track(stage string, schemas []string, r *GenerationResult)
 	}
 	item := artifact{Stage: stage, Schemas: slices.Sorted(slices.Values(schemas))}
 	old, tracked := c.history.Outputs[path]
-	differentOwner := stage != "constants" && !slices.Equal(old.Schemas, item.Schemas)
-	if tracked && !old.Retired && (old.Stage != stage || differentOwner || c.owns(old.Schemas) != c.owns(schemas)) {
+	live := tracked && !old.Retired
+	enabled := c.owns(schemas)
+	// Only fully opted-in constants packages can change contributors.
+	canRegroup := stage == "constants" && enabled && c.owns(old.Schemas)
+	if live && (old.Stage != stage || !canRegroup && !slices.Equal(old.Schemas, item.Schemas)) {
 		return fmt.Errorf("ambiguous auto_clean ownership of %q", path)
 	}
-	if !c.owns(schemas) {
+	// Disabling cleanup stops adoption and deletion. A rewrite of a live
+	// output still needs its edit protection, marker and new digest.
+	if !enabled && !live {
 		physical, err := filepath.Rel(c.root, r.dest)
 		if err != nil {
 			return err
@@ -185,11 +196,11 @@ func (c *cleanupPlan) track(stage string, schemas []string, r *GenerationResult)
 		return err
 	}
 	if r.original != nil {
-		if !tracked || old.Retired {
+		if !live {
 			return fmt.Errorf("auto_clean refuses to adopt untracked file %q: save and move known generated outputs aside before enabling cleanup", path)
 		}
-		if !c.opts.checking && old.SHA256 != digest(r.Existing) {
-			return fmt.Errorf("auto_clean output %q changed during generation", path)
+		if err := c.verifyExisting(path, old, r.Existing); err != nil {
+			return err
 		}
 	}
 
@@ -221,7 +232,7 @@ func (c *cleanupPlan) finish(results []GenerationResult) ([]GenerationResult, er
 			delete(c.history.Outputs, path)
 		}
 	}
-	if len(c.enabled) == 0 {
+	if !c.managesOutputs() {
 		return results, nil
 	}
 	data, err := c.history.encode()

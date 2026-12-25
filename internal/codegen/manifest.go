@@ -320,10 +320,8 @@ func (c *cleanupPlan) readClaims(root string) (*outputClaims, error) {
 			}
 			c.file = file
 			c.history = m
-			if len(c.enabled) > 0 {
-				// The cleanup plan registers its own manifest as an output.
-				continue
-			}
+			// The cleanup plan registers its own manifest as an output.
+			continue
 		}
 		if claims.names == nil {
 			// A missing output has no identity to compare. Probe the existing
@@ -336,9 +334,6 @@ func (c *cleanupPlan) readClaims(root string) (*outputClaims, error) {
 		}
 		owner := filepath.Join(root, m.Config)
 		claims.record(file.dest, owner, file.original)
-		if own {
-			continue
-		}
 		for _, path := range slices.Sorted(maps.Keys(m.Outputs)) {
 			if m.Outputs[path].Retired {
 				continue
