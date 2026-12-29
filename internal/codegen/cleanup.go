@@ -18,7 +18,7 @@ import (
 type cleanupPlan struct {
 	configDir, configName string
 	opts                  GenerateOpts
-	root                  string
+	base, root            string // logical and physical cleanup directories
 	file                  GenerationResult
 	history               manifest
 	enabled               map[string]bool
@@ -50,7 +50,7 @@ func (c *cleanupPlan) owns(schemas []string) bool {
 }
 
 func (c *cleanupPlan) relative(path string) (string, error) {
-	root, err := filepath.Abs(c.configDir)
+	root, err := filepath.Abs(c.base)
 	if err != nil {
 		return "", err
 	}
@@ -64,7 +64,7 @@ func (c *cleanupPlan) relative(path string) (string, error) {
 
 func (c *cleanupPlan) check(path, dest string, owner artifact) error {
 	if !owner.validName(path) || dest != filepath.Join(c.root, filepath.FromSlash(path)) {
-		return fmt.Errorf("unsafe auto_clean output %q: expected a generated file under the config directory without symlinks", path)
+		return fmt.Errorf("unsafe auto_clean output %q: expected a generated file under auto_clean_root (default: config directory) without symlinks", path)
 	}
 	return c.checkClaims(dest)
 }
@@ -102,7 +102,7 @@ func (c *cleanupPlan) plan(ctx context.Context, inputs []*schemaInput, registry 
 		}
 		item := c.history.Outputs[path]
 		selected := c.opts.includes(item.Stage) && c.owns(item.Schemas)
-		full := filepath.Join(c.configDir, filepath.FromSlash(path))
+		full := filepath.Join(c.base, filepath.FromSlash(path))
 		if item.Retired {
 			// A retired record can justify an empty source, never a claim on
 			// the path or on a file created there by a different owner.

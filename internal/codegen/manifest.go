@@ -49,10 +49,11 @@ func decodeManifest(file GenerationResult) (manifest, error) {
 	}
 	// pgxgen only accepts its canonical format. This also rejects duplicate
 	// JSON fields and unrecognized keys instead of choosing a value silently.
+	_, pathErr := filepath.Localize(m.Config)
 	data, err := m.encode()
 	if err != nil || !bytes.Equal(data, file.Existing) ||
 		m.Version != 1 || m.Outputs == nil ||
-		m.Config == "" || filepath.Base(m.Config) != m.Config ||
+		pathErr != nil || m.Config == "." ||
 		manifestName(m.Config) != filepath.Base(file.Path) {
 		return m, errors.New("invalid ownership manifest")
 	}
@@ -132,6 +133,45 @@ func (a artifact) generated(path string, data []byte) bool {
 	return false
 }
 
+// Place the manifest above every managed file so other configs can find it.
+// Use the config path below that root to distinguish same-named configs.
+func (c *cleanupPlan) setRoot(setting string) error {
+	c.base = c.configDir
+	if setting != "" && setting != "." {
+		dir, err := filepath.Abs(c.configDir)
+		if err != nil {
+			return err
+		}
+		for part := range strings.SplitSeq(setting, "/") {
+			if part != ".." {
+				return errors.New(`auto_clean_root must be "." or a relative parent path such as ".." or "../.."`)
+			}
+			c.configName = filepath.Base(dir) + "/" + c.configName
+			dir = filepath.Dir(dir)
+			if filepath.Dir(dir) == dir {
+				return errors.New("auto_clean_root cannot be the filesystem root")
+			}
+		}
+		c.base = dir
+	}
+	root, err := outputpath.Resolve("", c.base)
+	if err != nil {
+		return err
+	}
+	c.root = root
+	if c.base == c.configDir {
+		return nil
+	}
+	dir, err := outputpath.Resolve("", c.configDir)
+	if err != nil {
+		return err
+	}
+	if filepath.Dir(root) == root || filepath.Join(root, filepath.Dir(c.configName)) != dir {
+		return errors.New("auto_clean_root must contain the config directory without symlinks")
+	}
+	return nil
+}
+
 func (o *Orchestrator) loadCleanup(opts GenerateOpts) (*cleanupPlan, error) {
 	enabled := make(map[string]bool)
 	for _, s := range o.cfg.Schemas {
@@ -139,18 +179,15 @@ func (o *Orchestrator) loadCleanup(opts GenerateOpts) (*cleanupPlan, error) {
 			enabled[s.Name] = true
 		}
 	}
-	name := manifestName(o.configName)
-	dir := o.resolvePath(".pgxgen")
-	root, err := outputpath.Resolve("", o.configDir)
-	if err != nil {
+	c := &cleanupPlan{
+		configDir: o.configDir, configName: o.configName, opts: opts, enabled: enabled,
+		claims: map[string]*outputClaims{}, pending: map[string]GenerationResult{},
+	}
+	if err := c.setRoot(o.cfg.AutoCleanRoot); err != nil {
 		return nil, err
 	}
-	c := &cleanupPlan{
-		configDir: o.configDir, configName: o.configName, opts: opts, root: root, enabled: enabled,
-		history: manifest{Version: 1, Config: o.configName, Outputs: map[string]artifact{}},
-		claims:  map[string]*outputClaims{}, pending: map[string]GenerationResult{},
-	}
-	if _, err := c.readClaims(root); err != nil {
+	c.history = manifest{Version: 1, Config: c.configName, Outputs: map[string]artifact{}}
+	if _, err := c.readClaims(c.root); err != nil {
 		return nil, err
 	}
 	// A config with no local history still has to respect other owners.
@@ -162,7 +199,7 @@ func (o *Orchestrator) loadCleanup(opts GenerateOpts) (*cleanupPlan, error) {
 		return c, nil
 	}
 	if c.file.original == nil {
-		c.file = PrepareResult(filepath.Join(dir, name), nil)
+		c.file = PrepareResult(filepath.Join(c.base, ".pgxgen", manifestName(c.configName)), nil)
 		if c.file.readErr != nil {
 			return nil, c.file.readErr
 		}

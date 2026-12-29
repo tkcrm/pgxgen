@@ -387,6 +387,45 @@ defaults:
     auto_clean: true
 ```
 
+By default, all tracked SQL and Go files must be under the directory
+containing `pgxgen.yaml`. If the config lives in `sql/` and Go packages
+live in a sibling `internal/` directory, set `auto_clean_root` at the top
+level. This example uses the project directory as the cleanup boundary.
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/tkcrm/pgxgen/master/schemas/pgxgen-schema.json
+version: "2"
+auto_clean_root: ..
+schemas:
+  - name: main
+    engine: sqlite
+    schema_dir: migrations
+    sqlc: {defaults: {sql_package: database/sql}}
+    defaults:
+      queries_dir_prefix: queries
+      output_dir_prefix: ../internal/store/repos
+      crud: {auto_clean: true}
+    tables:
+      users: {primary_column: id, crud: {methods: {get: {}}}}
+```
+
+Use `.` (the default) or a chain of parent directories such as `..` or
+`../..`. Choose the narrowest directory containing the config and all
+tracked outputs. Absolute paths, the filesystem root and symlinks between
+the chosen root and the config directory are rejected. All other relative
+paths still start at the config directory. In this example pgxgen writes
+queries to `sql/queries/users/`, Go files to `internal/store/repos/users/`
+and the manifest to `.pgxgen/` at the project root.
+
+Upgrade all pgxgen commands that share this root, including CI, before
+setting a parent directory. v0.6.0 rejects manifests with nested config
+paths even when running another config with cleanup disabled.
+
+Choose the root before enabling cleanup and keep it even when temporarily
+disabling cleanup. Changing the root starts a separate history. To switch
+roots, retire tracked outputs under the old root first. Existing ownership
+claims still prevent another manifest from taking over those paths.
+
 Keep generated CRUD and custom query SQL out of other schemas’ migration
 directories, even when cleanup is off. With `auto_clean` enabled, also keep
 it out of the generating schema’s own migration directory. Use a separate
@@ -406,7 +445,7 @@ you can point `schema_dir` directly at that file instead.
    before continuing. If ownership is unclear, leave cleanup off.
 3. Run `pgxgen generate` once to establish ownership. The first successful
    run adds a comment at the end of generated SQL and records the actual
-   outputs in `.pgxgen/outputs-<config-id>.json` beside the config.
+   outputs in `.pgxgen/outputs-<config-id>.json` under the cleanup root.
    This run deletes nothing. Compare the results with your backup.
 4. Change methods, tables or output directories. Run
    `pgxgen generate --dry-run` again. Lines starting with `---` identify
@@ -436,8 +475,8 @@ Before removing SQL, `generate crud` checks adjacent SQL files and configured
 query sources for links to that output. It skips missing sources and does
 not search the rest of the project.
 
-Use distinct schema names and keep tracked outputs under the config
-directory, outside hidden directories and away from symlinks. Shared
+Use distinct schema names and keep tracked outputs under the cleanup
+root, outside hidden directories and away from symlinks. Shared
 constants require every contributing schema to opt in. Removing an entire
 schema retains its files and history. To clean up
 before retiring a schema, remove its tables, custom queries and models and
