@@ -47,14 +47,15 @@ func (o *Orchestrator) Check(ctx context.Context) ([]Drift, error) {
 		default:
 			continue
 		}
-		path, err := filepath.Abs(r.Path)
+		// Existing manifests are discovered via the physical cleanup
+		// directory, even if the project was opened through a symlink.
+		path := r.Path
+		if plan.cleanup != nil && r.dest == plan.cleanup.file.dest {
+			path = filepath.Join(plan.cleanup.base, ".pgxgen", filepath.Base(path))
+		}
+		path, err = filepath.Abs(path)
 		if err != nil {
 			return nil, err
-		}
-		// Existing manifests are discovered via the physical config
-		// directory, even if the project was opened through a symlink.
-		if plan.cleanup != nil && r.dest == plan.cleanup.file.dest {
-			path = filepath.Join(root, ".pgxgen", filepath.Base(path))
 		}
 		// A path on another Windows volume has no relative spelling.
 		if rel, err := filepath.Rel(root, path); err == nil {

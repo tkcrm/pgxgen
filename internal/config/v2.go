@@ -10,9 +10,10 @@ import (
 
 // V2Config is the root configuration for pgxgen v2.
 type V2Config struct {
-	Version   string           `yaml:"version" validate:"required,eq=2"`
-	Schemas   []SchemaConfig   `yaml:"schemas" validate:"required,min=1,dive"`
-	Templates *TemplatesConfig `yaml:"templates,omitempty"`
+	Version       string           `yaml:"version" validate:"required,eq=2"`
+	AutoCleanRoot string           `yaml:"auto_clean_root,omitempty"`
+	Schemas       []SchemaConfig   `yaml:"schemas" validate:"required,min=1,dive"`
+	Templates     *TemplatesConfig `yaml:"templates,omitempty"`
 }
 
 // SchemaConfig defines a single schema source with its engine, paths, and generation options.
